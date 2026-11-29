@@ -4,6 +4,8 @@ dist/
 backups/
 daemon/config.json
 daemon/servers/
+.sm-panel.pid
+run-nosystemd.sh
 *.log
 .env
 .DS_Store

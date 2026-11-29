@@ -11,6 +11,7 @@ import {
   createNotification,
   logActivity,
   getSettingsMap,
+  getActiveEdition,
 } from "../db.js";
 import { requireAuth, canAccessTarget, AuthUser } from "../middleware/auth.js";
 import {
@@ -140,6 +141,11 @@ router.get("/", async (req, res) => {
 // Create Minecraft server
 router.post("/", async (req, res) => {
   try {
+    if (getActiveEdition() === "docker") {
+      return res.status(403).json({
+        error: "This SM Panel installation is configured in Docker-Only mode (Minecraft engine disabled).",
+      });
+    }
     const user = (req as any).user as AuthUser;
     const {
       name,

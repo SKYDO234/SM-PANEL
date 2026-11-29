@@ -16,10 +16,26 @@ const MC_SOFTWARES = [
 
 export default function DeployPage() {
   const [searchParams, setSearchParams] = useSearchParams();
-  const initialMode = searchParams.get("type") === "vm" ? "vm" : "mc";
+  const { refreshUser, user, token, panelSettings } = useAuth();
+  const edition = panelSettings.panel_edition || "both";
+  const allowMc = edition === "minecraft" || edition === "both";
+  const allowDocker = edition === "docker" || edition === "both";
+
+  const initialMode =
+    !allowMc && allowDocker
+      ? "vm"
+      : !allowDocker && allowMc
+      ? "mc"
+      : searchParams.get("type") === "vm"
+      ? "vm"
+      : "mc";
   const [mode, setMode] = useState<"mc" | "vm">(initialMode);
-  const { refreshUser, user, token } = useAuth();
   const navigate = useNavigate();
+
+  useEffect(() => {
+    if (!allowMc && mode === "mc") setMode("vm");
+    else if (!allowDocker && mode === "vm") setMode("mc");
+  }, [allowMc, allowDocker, mode]);
 
   const [nodes, setNodes] = useState<any[]>([]);
   const [images, setImages] = useState<any[]>([]);
@@ -172,52 +188,56 @@ export default function DeployPage() {
       </div>
 
       {/* Workload Selector */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-        <button
-          type="button"
-          onClick={() => switchMode("mc")}
-          className={`p-5 rounded-2xl text-left border transition-all ${
-            mode === "mc"
-              ? "sm-card border-orange-500/60 shadow-[0_0_28px_rgba(249,115,22,0.16)]"
-              : "sm-card opacity-70 hover:opacity-100"
-          }`}
-        >
-          <div className="flex items-center justify-between mb-2">
-            <div className="w-10 h-10 rounded-xl bg-orange-500/15 border border-orange-500/30 flex items-center justify-center">
-              <Gamepad2 className="w-5 h-5 text-orange-400" />
+      <div className={`grid grid-cols-1 ${allowMc && allowDocker ? "sm:grid-cols-2" : ""} gap-4`}>
+        {allowMc && (
+          <button
+            type="button"
+            onClick={() => switchMode("mc")}
+            className={`p-5 rounded-2xl text-left border transition-all ${
+              mode === "mc"
+                ? "sm-card border-orange-500/60 shadow-[0_0_28px_rgba(249,115,22,0.16)]"
+                : "sm-card opacity-70 hover:opacity-100"
+            }`}
+          >
+            <div className="flex items-center justify-between mb-2">
+              <div className="w-10 h-10 rounded-xl bg-orange-500/15 border border-orange-500/30 flex items-center justify-center">
+                <Gamepad2 className="w-5 h-5 text-orange-400" />
+              </div>
+              <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-orange-500/15 text-orange-300">
+                Minecraft Engine
+              </span>
             </div>
-            <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-orange-500/15 text-orange-300">
-              Minecraft Engine
-            </span>
-          </div>
-          <h3 className="text-base font-bold text-white">Minecraft Game Server</h3>
-          <p className="text-xs text-zinc-400 mt-1">
-            Paper, Purpur, Fabric, Forge, Vanilla & Velocity with 1-click Plugins/Mods, Properties & World Manager.
-          </p>
-        </button>
+            <h3 className="text-base font-bold text-white">Minecraft Game Server</h3>
+            <p className="text-xs text-zinc-400 mt-1">
+              Paper, Purpur, Fabric, Forge, Vanilla & Velocity with 1-click Plugins/Mods, Properties & World Manager.
+            </p>
+          </button>
+        )}
 
-        <button
-          type="button"
-          onClick={() => switchMode("vm")}
-          className={`p-5 rounded-2xl text-left border transition-all ${
-            mode === "vm"
-              ? "sm-card border-orange-500/60 shadow-[0_0_28px_rgba(249,115,22,0.16)]"
-              : "sm-card opacity-70 hover:opacity-100"
-          }`}
-        >
-          <div className="flex items-center justify-between mb-2">
-            <div className="w-10 h-10 rounded-xl bg-sky-500/15 border border-sky-500/30 flex items-center justify-center">
-              <Container className="w-5 h-5 text-sky-400" />
+        {allowDocker && (
+          <button
+            type="button"
+            onClick={() => switchMode("vm")}
+            className={`p-5 rounded-2xl text-left border transition-all ${
+              mode === "vm"
+                ? "sm-card border-orange-500/60 shadow-[0_0_28px_rgba(249,115,22,0.16)]"
+                : "sm-card opacity-70 hover:opacity-100"
+            }`}
+          >
+            <div className="flex items-center justify-between mb-2">
+              <div className="w-10 h-10 rounded-xl bg-sky-500/15 border border-sky-500/30 flex items-center justify-center">
+                <Container className="w-5 h-5 text-sky-400" />
+              </div>
+              <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-sky-500/15 text-sky-300">
+                Docker / VM Engine
+              </span>
             </div>
-            <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-sky-500/15 text-sky-300">
-              Docker / VM Engine
-            </span>
-          </div>
-          <h3 className="text-base font-bold text-white">Docker VM / Linux Container</h3>
-          <p className="text-xs text-zinc-400 mt-1">
-            Ubuntu, Debian, Alpine, Node.js, Python & DB containers with persistent WebSSH PTY & port forwarding.
-          </p>
-        </button>
+            <h3 className="text-base font-bold text-white">Docker VM / Linux Container</h3>
+            <p className="text-xs text-zinc-400 mt-1">
+              Ubuntu, Debian, Alpine, Node.js, Python & DB containers with persistent WebSSH PTY & port forwarding.
+            </p>
+          </button>
+        )}
       </div>
 
       <form onSubmit={handleDeploy} className="sm-card rounded-2xl p-6 space-y-6">

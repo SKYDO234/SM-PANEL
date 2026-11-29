@@ -8,7 +8,7 @@ import { Server as SocketIOServer } from "socket.io";
 import { WebSocketServer, WebSocket } from "ws";
 import { createServer as createViteServer } from "vite";
 
-import { initDatabase, db } from "./src/server/db.js";
+import { initDatabase, db, getActiveEdition, getSettingsMap } from "./src/server/db.js";
 import { panelEvents } from "./src/server/events.js";
 import { verifyTokenString, canAccessTarget } from "./src/server/middleware/auth.js";
 import {
@@ -33,13 +33,16 @@ import systemRoutes from "./src/server/routes/system.js";
 initDatabase();
 
 async function seedInitialDemoServers() {
-  // Seed one ready-to-use Minecraft Paper server and one Docker Ubuntu VM on fresh installation
+  const edition = getActiveEdition();
+  const allowMc = edition === "minecraft" || edition === "both";
+  const allowDocker = edition === "docker" || edition === "both";
+
   const mcCount = (db.prepare("SELECT COUNT(*) as c FROM mc_servers").get() as any)?.c || 0;
   const vmCount = (db.prepare("SELECT COUNT(*) as c FROM docker_vms").get() as any)?.c || 0;
   const admin = db.prepare("SELECT id FROM users WHERE role = 'owner' OR username = 'admin' LIMIT 1").get() as any;
   if (!admin) return;
 
-  if (mcCount === 0) {
+  if (allowMc && mcCount === 0) {
     const mcId = "mc-survival01";
     db.prepare(`
       INSERT INTO mc_servers (
@@ -53,7 +56,7 @@ async function seedInitialDemoServers() {
     await startMinecraftServer(mcId);
   }
 
-  if (vmCount === 0) {
+  if (allowDocker && vmCount === 0) {
     const vmId = "vm-ubuntu01";
     db.prepare(`
       INSERT INTO docker_vms (
@@ -213,10 +216,17 @@ fs.ensureDirSync(downloadsDir);
 app.use("/downloads", express.static(downloadsDir));
 
 app.get("/api/health", (_req, res) => {
+  const edition = getActiveEdition();
+  const s = getSettingsMap();
+  const engines: string[] = [];
+  if (edition === "minecraft" || edition === "both") engines.push("minecraft-jtg");
+  if (edition === "docker" || edition === "both") engines.push("docker-dpanel");
   res.json({
     status: "ok",
-    panel: "SM Panel",
-    engines: ["minecraft-jtg", "docker-dpanel"],
+    panel: s.panel_name || "SM Panel",
+    edition,
+    serviceManager: process.env.SM_SERVICE_MANAGER || s.service_manager || "auto",
+    engines,
     timestamp: new Date().toISOString(),
   });
 });

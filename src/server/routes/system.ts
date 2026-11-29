@@ -10,6 +10,7 @@ import {
   setSetting,
   createNotification,
   logActivity,
+  getActiveEdition,
 } from "../db.js";
 import { requireAuth, requireAdmin, AuthUser } from "../middleware/auth.js";
 import { isDockerDaemonAvailable } from "../services/dockerVmRuntime.js";
@@ -28,6 +29,7 @@ const router = Router();
 // Public settings endpoint (used by login/register & branding)
 router.get("/public-settings", (_req, res) => {
   const s = getSettingsMap();
+  const edition = getActiveEdition();
   res.json({
     panel_name: s.panel_name || "SM Panel",
     panel_tagline: s.panel_tagline || "Next-Gen Minecraft & Docker Cloud Infrastructure",
@@ -36,6 +38,10 @@ router.get("/public-settings", (_req, res) => {
     allow_registration: s.allow_registration !== "false",
     announcement_banner: s.announcement_banner || "",
     maintenance_mode: s.maintenance_mode === "true",
+    panel_edition: edition,
+    service_manager: process.env.SM_SERVICE_MANAGER || s.service_manager || "auto",
+    enable_minecraft: edition === "minecraft" || edition === "both",
+    enable_docker: edition === "docker" || edition === "both",
     version: "1.0.0",
   });
 });

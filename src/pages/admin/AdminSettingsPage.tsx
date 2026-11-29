@@ -68,7 +68,19 @@ export default function AdminSettingsPage() {
           />
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <div>
+            <label className="block text-xs text-zinc-400 mb-1">Active Panel Edition</label>
+            <select
+              value={settings.panel_edition || "both"}
+              onChange={(e) => update("panel_edition", e.target.value)}
+              className="w-full sm-input"
+            >
+              <option value="both">Both (Minecraft + Docker VMs)</option>
+              <option value="minecraft">Minecraft System Only (No-Systemd)</option>
+              <option value="docker">Docker VM System Only (Systemd)</option>
+            </select>
+          </div>
           <div>
             <label className="block text-xs text-zinc-400 mb-1">Public Registration</label>
             <select
