@@ -1,0 +1,5 @@
+{
+  "panelUrl": "https://panel.example.com",
+  "token": "zkn_replace_with_your_node_token",
+  "dataDir": "./servers"
+}
