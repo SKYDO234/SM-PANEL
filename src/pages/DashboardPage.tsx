@@ -22,7 +22,10 @@ import { api, formatBytes, formatUptime } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
 
 export default function DashboardPage() {
-  const { user, quota } = useAuth();
+  const { user, quota, panelSettings } = useAuth();
+  const edition = panelSettings.panel_edition || "both";
+  const allowMc = edition === "minecraft" || edition === "both";
+  const allowDocker = edition === "docker" || edition === "both";
   const [sys, setSys] = useState<any>(null);
   const [mcServers, setMcServers] = useState<any[]>([]);
   const [vms, setVms] = useState<any[]>([]);
@@ -90,20 +93,28 @@ export default function DashboardPage() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
-            <Link
-              to="/deploy?type=mc"
-              className="sm-btn-primary px-4 py-2.5 text-xs flex items-center gap-2"
-            >
-              <Gamepad2 className="w-4 h-4" />
-              <span>Deploy Minecraft Server</span>
-            </Link>
-            <Link
-              to="/deploy?type=vm"
-              className="sm-btn-ghost px-4 py-2.5 text-xs flex items-center gap-2 border-orange-500/30 text-orange-200 hover:bg-orange-500/10"
-            >
-              <Container className="w-4 h-4 text-orange-400" />
-              <span>Deploy Docker VM</span>
-            </Link>
+            {allowMc && (
+              <Link
+                to="/deploy?type=mc"
+                className="sm-btn-primary px-4 py-2.5 text-xs flex items-center gap-2"
+              >
+                <Gamepad2 className="w-4 h-4" />
+                <span>Deploy Minecraft Server</span>
+              </Link>
+            )}
+            {allowDocker && (
+              <Link
+                to="/deploy?type=vm"
+                className={
+                  allowMc
+                    ? "sm-btn-ghost px-4 py-2.5 text-xs flex items-center gap-2 border-orange-500/30 text-orange-200 hover:bg-orange-500/10"
+                    : "sm-btn-primary px-4 py-2.5 text-xs flex items-center gap-2"
+                }
+              >
+                <Container className={`w-4 h-4 ${allowMc ? "text-orange-400" : ""}`} />
+                <span>Deploy Docker VM</span>
+              </Link>
+            )}
             <Link to="/api-keys" className="sm-btn-ghost px-3.5 py-2.5 text-xs flex items-center gap-1.5">
               <KeyRound className="w-3.5 h-3.5 text-zinc-400" />
               <span>API Keys</span>
@@ -288,6 +299,7 @@ export default function DashboardPage() {
       </div>
 
       {/* Minecraft Servers Section */}
+      {allowMc && (
       <div className="space-y-3">
         <div className="flex items-center justify-between">
           <h2 className="text-base font-bold text-white flex items-center gap-2">
@@ -404,8 +416,10 @@ export default function DashboardPage() {
           )}
         </div>
       </div>
+      )}
 
       {/* Docker VMs & Containers Section */}
+      {allowDocker && (
       <div className="space-y-3">
         <div className="flex items-center justify-between">
           <h2 className="text-base font-bold text-white flex items-center gap-2">
@@ -526,6 +540,7 @@ export default function DashboardPage() {
           )}
         </div>
       </div>
+      )}
     </div>
   );
 }

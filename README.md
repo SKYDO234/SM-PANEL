@@ -35,15 +35,29 @@
 | **Owner / Administrator** | `admin` | `admin123` |
 | **Standard User** | `alex` | `user1234` |
 
-## Quick Start
+## Quick Start — Three Deployment Systems
 
-### Option A: Automated Production Installer (`installer.sh`)
+SM Panel provides three dedicated installation modes via `installer.sh` (or standalone wrapper scripts):
+
+| Mode | Script / Command | Engines Enabled | Process Manager |
+| :--- | :--- | :--- | :--- |
+| **1. Minecraft System Only** | `bash install-minecraft.sh` *(or `bash installer.sh install-minecraft`)* | Minecraft Only (OpenJDK 21, skips Docker) | **No `systemd`** (`setsid`/`nohup` PID daemon + `run-nosystemd.sh`) |
+| **2. Docker VM System Only** | `sudo bash install-docker.sh` *(or `sudo bash installer.sh install-docker`)* | Docker/VM Only (Docker Engine, skips Java) | **`systemd` required** (`sm-panel.service`) |
+| **3. Unified Both** | `sudo bash install-both.sh` *(or `sudo bash installer.sh install-both`)* | Both Minecraft + Docker/VM | `systemd` service (with automatic PID fallback) |
+
+### Option A: Automated Installers
 ```bash
-# Interactive setup menu (installs Node 22, Java 21, Docker, builds & registers systemd service)
+# Interactive setup menu (choose 1 = Minecraft No-Systemd, 2 = Docker Systemd, 3 = Both)
 sudo bash installer.sh
 
-# Non-interactive one-liner install
-sudo bash installer.sh install -y --port 3000 --admin-user admin --admin-pass admin123
+# 1) Install ONLY Minecraft System Panel (NO systemd used)
+bash install-minecraft.sh -y --port 3000 --admin-user admin --admin-pass admin123
+
+# 2) Install ONLY Docker VM System Panel (systemd used)
+sudo bash install-docker.sh -y --port 3000 --admin-user admin --admin-pass admin123
+
+# 3) Install BOTH Minecraft + Docker Unified Panel
+sudo bash install-both.sh -y --port 3000 --admin-user admin --admin-pass admin123
 
 # Manage installed panel lifecycle
 bash installer.sh status

@@ -298,6 +298,8 @@ function seedDefaults() {
     { key: "require_2fa", value: "false", category: "security" },
     { key: "default_mc_runtime", value: "local", category: "runtime" },
     { key: "default_vm_runtime", value: "auto", category: "runtime" },
+    { key: "panel_edition", value: "both", category: "runtime" },
+    { key: "service_manager", value: "auto", category: "runtime" },
     { key: "sftp_host", value: "sftp.smpanel.local", category: "network" },
     { key: "sftp_port", value: "2022", category: "network" },
     { key: "mc_port_min", value: "25565", category: "network" },
@@ -435,6 +437,35 @@ function seedDefaults() {
   if (process.env.SM_PANEL_NAME) {
     setSetting("panel_name", process.env.SM_PANEL_NAME, "general");
   }
+  if (process.env.SM_EDITION) {
+    const rawEd = process.env.SM_EDITION.trim().toLowerCase();
+    const normEd =
+      rawEd === "minecraft" || rawEd === "mc"
+        ? "minecraft"
+        : rawEd === "docker" || rawEd === "vm"
+        ? "docker"
+        : "both";
+    setSetting("panel_edition", normEd, "runtime");
+  }
+  if (process.env.SM_SERVICE_MANAGER) {
+    setSetting("service_manager", process.env.SM_SERVICE_MANAGER.trim().toLowerCase(), "runtime");
+  }
+}
+
+export type PanelEdition = "minecraft" | "docker" | "both";
+
+export function getActiveEdition(): PanelEdition {
+  const envEd = (process.env.SM_EDITION || "").trim().toLowerCase();
+  if (envEd === "minecraft" || envEd === "mc") return "minecraft";
+  if (envEd === "docker" || envEd === "vm") return "docker";
+  if (envEd === "both") return "both";
+
+  const row = db.prepare("SELECT value FROM settings WHERE key = 'panel_edition'").get() as
+    | { value: string }
+    | undefined;
+  const val = (row?.value || "both").trim().toLowerCase();
+  if (val === "minecraft" || val === "docker") return val;
+  return "both";
 }
 
 export function getSettingsMap(): Record<string, string> {

@@ -10,6 +10,7 @@ import {
   createNotification,
   logActivity,
   getSettingsMap,
+  getActiveEdition,
 } from "../db.js";
 import { requireAuth, requireAdmin, canAccessTarget, AuthUser } from "../middleware/auth.js";
 import {
@@ -179,6 +180,11 @@ router.get("/", async (req, res) => {
 // --- CREATE DOCKER VM / CONTAINER ---
 router.post("/", async (req, res) => {
   try {
+    if (getActiveEdition() === "minecraft") {
+      return res.status(403).json({
+        error: "This SM Panel installation is configured in Minecraft-Only mode (Docker/VM engine disabled).",
+      });
+    }
     const user = (req as any).user as AuthUser;
     const {
       name,

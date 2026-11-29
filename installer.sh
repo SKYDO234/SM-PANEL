@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 # ==============================================================================
-#  SM PANEL — Production Installer & Lifecycle Manager (installer.sh)
-#  Unified Minecraft (JTG Engine) + Docker/Linux VM (dpanel Engine) Platform
+#  SM PANEL — Production Installer & Multi-System Lifecycle Manager (installer.sh)
+#  Supports Three Deployment Systems:
+#    1) minecraft — Minecraft System Panel ONLY  (NO systemd — PID/nohup daemon)
+#    2) docker    — Docker VM System Panel ONLY  (systemd service enforced)
+#    3) both      — Unified Minecraft + Docker   (systemd service + fallback)
 # ==============================================================================
 set -euo pipefail
 
@@ -23,6 +26,8 @@ NC='\033[0m'
 
 # Runtime Flags
 ACTION=""
+EDITION="${SM_EDITION:-both}"               # minecraft | docker | both
+SERVICE_MODE="${SM_SERVICE_MANAGER:-}"      # nosystemd | systemd | auto
 NON_INTERACTIVE="${NON_INTERACTIVE:-false}"
 SKIP_DOCKER="false"
 SKIP_JAVA="false"
@@ -45,8 +50,8 @@ print_banner() {
    ___) | |  | |  |  __/ ___ \| |\  | |___| |___ 
   |____/|_|  |_|  |_| /_/   \_\_| \_|_____|_____|
 EOF
-  echo -e "${NC}${AMBER}  Unified Minecraft & Docker Cloud Hosting Control Plane (v${PANEL_VERSION})${NC}"
-  echo -e "${GRAY}  ──────────────────────────────────────────────────────────────────${NC}"
+  echo -e "${NC}${AMBER}  Cloud Hosting Control Plane — Minecraft (No-Systemd) • Docker (Systemd) • Both (v${PANEL_VERSION})${NC}"
+  echo -e "${GRAY}  ──────────────────────────────────────────────────────────────────────────────────${NC}"
 }
 
 log_info()  { echo -e "${ORANGE}[SM-PANEL]${NC} $*"; }
@@ -59,19 +64,27 @@ usage() {
   echo -e "${BOLD}Usage:${NC}
   bash installer.sh [COMMAND] [OPTIONS]
 
-${BOLD}Commands:${NC}
-  install           Full installation (dependencies, Node 22, Java 21, Docker, build & service)
-  local             Build & configure SM Panel directly inside the current checkout directory
-  update            Pull latest changes, rebuild frontend/backend & restart service
-  start             Start SM Panel daemon
-  stop              Stop SM Panel daemon
-  restart           Restart SM Panel daemon
-  status            Show SM Panel daemon status & health check
-  create-admin      Create or reset the Owner/Administrator account
-  uninstall         Stop service and remove SM Panel installation
-  help              Show this help message
+${BOLD}System Install Commands (3 Deployment Modes):${NC}
+  install-minecraft   1) Install ONLY Minecraft System Panel (NO systemd used; runs via setsid/nohup PID daemon + OpenJDK 21)
+  install-docker      2) Install ONLY Docker VM System Panel (systemd REQUIRED & registered + Docker Engine)
+  install-both        3) Install BOTH Minecraft + Docker Unified Panel (OpenJDK 21 + Docker + systemd w/ fallback)
+  install             Alias for 'install-both' (or honors --edition minecraft|docker|both)
+  local               Build & configure inside the current checkout directory (honors --edition)
+
+${BOLD}Lifecycle Commands:${NC}
+  update              Pull latest changes, rebuild frontend/backend & restart daemon
+  start               Start SM Panel (uses PID daemon for Minecraft no-systemd mode, or systemd for Docker/Both)
+  stop                Stop SM Panel
+  restart             Restart SM Panel
+  status              Show SM Panel edition, service mode, daemon status & /api/health check
+  create-admin        Create or reset the Owner/Administrator account
+  uninstall           Stop daemon/service and remove SM Panel installation
+  help                Show this help message
 
 ${BOLD}Options:${NC}
+  --edition <mode>          Target system: 'minecraft' (no systemd), 'docker' (systemd), or 'both'
+  --no-systemd              Explicitly disable systemd and run via setsid/nohup PID daemon
+  --systemd                 Explicitly require systemd service registration
   -y, --yes                 Non-interactive mode (accept defaults / env vars)
   --dir <path>              Target installation directory (default: /opt/sm-panel or current repo)
   --port <port>             HTTP/WebSocket listen port (default: 3000)
@@ -81,19 +94,78 @@ ${BOLD}Options:${NC}
   --domain <fqdn>           Optional domain for Nginx reverse proxy setup
   --skip-docker             Skip automatic Docker Engine installation
   --skip-java               Skip automatic OpenJDK 21 installation
-  --skip-service            Skip systemd/PM2 background service registration
+  --skip-service            Skip starting/registering background daemon
 
 ${BOLD}Examples:${NC}
-  sudo bash installer.sh install
-  sudo bash installer.sh install -y --port 3000 --admin-user admin --admin-pass StrongPass123
-  bash installer.sh local -y --skip-docker --skip-java --skip-service"
+  bash installer.sh install-minecraft -y --port 3000
+  sudo bash installer.sh install-docker -y --port 3000
+  sudo bash installer.sh install-both -y --port 3000
+  sudo bash install-minecraft.sh -y
+  sudo bash install-docker.sh -y
+  sudo bash install-both.sh -y"
+}
+
+normalize_edition() {
+  local raw="${1,,}"
+  case "$raw" in
+    minecraft|mc|minecraft-only)
+      EDITION="minecraft"
+      [[ -z "${SERVICE_MODE}" ]] && SERVICE_MODE="nosystemd"
+      SKIP_DOCKER="true"
+      ;;
+    docker|vm|docker-only)
+      EDITION="docker"
+      [[ -z "${SERVICE_MODE}" ]] && SERVICE_MODE="systemd"
+      SKIP_JAVA="true"
+      ;;
+    both|all|unified|"")
+      EDITION="both"
+      [[ -z "${SERVICE_MODE}" ]] && SERVICE_MODE="auto"
+      ;;
+    *)
+      log_err "Invalid edition '${1}'. Choose: minecraft, docker, or both."
+      exit 1
+      ;;
+  esac
 }
 
 # Parse CLI Arguments
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    install-minecraft|minecraft)
+      ACTION="install"
+      EDITION="minecraft"
+      SERVICE_MODE="nosystemd"
+      SKIP_DOCKER="true"
+      shift
+      ;;
+    install-docker|docker)
+      ACTION="install"
+      EDITION="docker"
+      SERVICE_MODE="systemd"
+      SKIP_JAVA="true"
+      shift
+      ;;
+    install-both|both)
+      ACTION="install"
+      EDITION="both"
+      [[ -z "${SERVICE_MODE}" ]] && SERVICE_MODE="auto"
+      shift
+      ;;
     install|local|update|start|stop|restart|status|create-admin|uninstall|help)
       ACTION="$1"
+      shift
+      ;;
+    --edition|--system|--mode)
+      EDITION="$2"
+      shift 2
+      ;;
+    --no-systemd)
+      SERVICE_MODE="nosystemd"
+      shift
+      ;;
+    --systemd)
+      SERVICE_MODE="systemd"
       shift
       ;;
     -y|--yes|--non-interactive)
@@ -148,6 +220,8 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+normalize_edition "${EDITION}"
+
 run_priv() {
   if [[ "$(id -u)" -eq 0 ]]; then
     "$@"
@@ -157,6 +231,13 @@ run_priv() {
     log_warn "Root/sudo not available to run: $*"
     return 1
   fi
+}
+
+is_systemd_available() {
+  if [[ "${SM_FORCE_NO_SYSTEMD:-0}" == "1" ]]; then
+    return 1
+  fi
+  command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]
 }
 
 detect_repo_dir() {
@@ -178,9 +259,11 @@ resolve_install_dir() {
   local_repo="$(detect_repo_dir)"
   if [[ "${ACTION}" == "local" && -n "${local_repo}" ]]; then
     echo "${local_repo}"
+  elif [[ "${EDITION}" == "minecraft" && -n "${local_repo}" && "$(id -u)" -ne 0 ]]; then
+    echo "${local_repo}"
   elif [[ -n "${local_repo}" && "$(id -u)" -ne 0 ]]; then
     echo "${local_repo}"
-  elif [[ -n "${local_repo}" && "${ local_repo }" != "/tmp"* ]]; then
+  elif [[ -n "${local_repo}" && "${local_repo}" != "/tmp"* ]]; then
     echo "${local_repo}"
   else
     echo "${DEFAULT_INSTALL_DIR}"
@@ -262,8 +345,8 @@ ensure_nodejs() {
 }
 
 ensure_java() {
-  if [[ "${SKIP_JAVA}" == "true" ]]; then
-    log_info "Skipping OpenJDK installation (--skip-java)."
+  if [[ "${EDITION}" == "docker" || "${SKIP_JAVA}" == "true" ]]; then
+    log_info "Skipping OpenJDK installation (not needed for ${EDITION} mode / --skip-java)."
     return 0
   fi
 
@@ -272,7 +355,7 @@ ensure_java() {
     return 0
   fi
 
-  log_info "Installing OpenJDK 21 for native Minecraft Paper/Purpur/Fabric servers..."
+  log_info "Installing OpenJDK 21 for Minecraft Paper/Purpur/Fabric servers..."
   local pm
   pm="$(detect_pkg_manager)"
   case "$pm" in
@@ -293,14 +376,14 @@ ensure_java() {
 }
 
 ensure_docker() {
-  if [[ "${SKIP_DOCKER}" == "true" ]]; then
-    log_info "Skipping Docker Engine installation (--skip-docker)."
+  if [[ "${EDITION}" == "minecraft" || "${SKIP_DOCKER}" == "true" ]]; then
+    log_info "Skipping Docker Engine installation (Minecraft-only mode / --skip-docker)."
     return 0
   fi
 
   if command -v docker >/dev/null 2>&1; then
     log_ok "Docker CLI detected: $(docker --version 2>/dev/null || echo 'installed')"
-    if command -v systemctl >/dev/null 2>&1; then
+    if [[ "${SERVICE_MODE}" != "nosystemd" ]] && is_systemd_available; then
       run_priv systemctl enable --now docker >/dev/null 2>&1 || true
     fi
     return 0
@@ -310,7 +393,7 @@ ensure_docker() {
   if curl -fsSL https://get.docker.com -o /tmp/get-docker.sh 2>/dev/null; then
     run_priv sh /tmp/get-docker.sh || log_warn "Docker install script encountered a container/kernel restriction; SM Panel's isolated PTY container engine will operate automatically."
     rm -f /tmp/get-docker.sh
-    if command -v systemctl >/dev/null 2>&1; then
+    if [[ "${SERVICE_MODE}" != "nosystemd" ]] && is_systemd_available; then
       run_priv systemctl enable --now docker >/dev/null 2>&1 || true
     fi
   else
@@ -330,8 +413,8 @@ prepare_source_tree() {
 
   if [[ -n "${current_repo}" && ! -f "${target_dir}/package.json" ]]; then
     log_info "Copying SM Panel source from ${current_repo} -> ${target_dir}..."
-    run_priv mkdir -p "${target_dir}"
-    run_priv cp -a "${current_repo}/." "${target_dir}/"
+    mkdir -p "${target_dir}" 2>/dev/null || run_priv mkdir -p "${target_dir}"
+    cp -a "${current_repo}/." "${target_dir}/" 2>/dev/null || run_priv cp -a "${current_repo}/." "${target_dir}/"
     run_priv chown -R "$(id -u):$(id -g)" "${target_dir}" 2>/dev/null || true
     return 0
   fi
@@ -341,7 +424,7 @@ prepare_source_tree() {
     git -C "${target_dir}" pull --ff-only || log_warn "Git pull skipped (local modifications present)."
   elif [[ ! -f "${target_dir}/package.json" ]]; then
     log_info "Cloning SM Panel from ${REPO_URL} -> ${target_dir}..."
-    run_priv mkdir -p "$(dirname "${target_dir}")"
+    mkdir -p "$(dirname "${target_dir}")" 2>/dev/null || run_priv mkdir -p "$(dirname "${target_dir}")"
     git clone "${REPO_URL}" "${target_dir}"
   fi
 }
@@ -352,23 +435,25 @@ write_env_file() {
   local jwt_secret
 
   if [[ -f "${env_file}" ]] && grep -q "^JWT_SECRET=" "${env_file}"; then
-    jwt_secret="$(grep "^JWT_SECRET=" "${env_file}" | head -n1 | cut -d'=' -f2-)"
+    jwt_secret="$(grep "^JWT_SECRET=" "${env_file}" | head -n1 | cut -d'=' -f2- | sed 's/^"//;s/"$//')"
   else
     jwt_secret="$(node -e "console.log('smp_jwt_' + require('crypto').randomBytes(28).toString('hex'))")"
   fi
 
-  log_info "Writing production environment configuration to ${env_file}..."
+  log_info "Writing environment configuration to ${env_file} (Edition: ${EDITION}, Service Manager: ${SERVICE_MODE})..."
   cat > "${env_file}" << EOF
 NODE_NO_WARNINGS=1
 PORT=${PANEL_PORT}
-JWT_SECRET=${jwt_secret}
-SM_PANEL_NAME=${PANEL_NAME}
-SM_OWNER_USER=${OWNER_USER}
-SM_OWNER_EMAIL=${OWNER_EMAIL}
-SM_OWNER_PASS=${OWNER_PASS}
+JWT_SECRET="${jwt_secret}"
+SM_EDITION="${EDITION}"
+SM_SERVICE_MANAGER="${SERVICE_MODE}"
+SM_PANEL_NAME="${PANEL_NAME//\"/\\\"}"
+SM_OWNER_USER="${OWNER_USER//\"/\\\"}"
+SM_OWNER_EMAIL="${OWNER_EMAIL//\"/\\\"}"
+SM_OWNER_PASS="${OWNER_PASS//\"/\\\"}"
 EOF
   chmod 600 "${env_file}" 2>/dev/null || true
-  log_ok "Environment file configured (Port ${PANEL_PORT}, Owner: ${OWNER_USER})."
+  log_ok "Environment configured (Edition: ${EDITION}, Service: ${SERVICE_MODE}, Port: ${PANEL_PORT})."
 }
 
 build_panel() {
@@ -380,7 +465,7 @@ build_panel() {
   log_info "Installing npm dependencies..."
   npm install --legacy-peer-deps
 
-  log_info "Building production frontend (Vite) & backend server bundle (esbuild)..."
+  log_info "Building prebuilt daemon archive, frontend (Vite) & backend server bundle (esbuild)..."
   npm run build
 
   # Append NODE_ENV=production after Vite build so dist/server.cjs serves static assets cleanly
@@ -391,24 +476,80 @@ build_panel() {
   log_ok "SM Panel production build completed (dist/server.cjs)."
 }
 
-configure_service() {
+start_pid_daemon() {
   local target_dir="$1"
-  if [[ "${SKIP_SERVICE}" == "true" ]]; then
-    log_info "Skipping background service setup (--skip-service)."
-    return 0
-  fi
-
   local node_bin
   node_bin="$(command -v node)"
+  local pid_file="${target_dir}/.sm-panel.pid"
+  local log_file="${target_dir}/sm-panel.log"
 
-  if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
-    log_info "Registering systemd service (${SERVICE_NAME}.service)..."
-    local unit_file="/etc/systemd/system/${SERVICE_NAME}.service"
-    run_priv tee "${unit_file}" >/dev/null << EOF
+  # Ensure any old PID daemon is stopped cleanly first
+  if [[ -f "${pid_file}" ]]; then
+    local old_pid
+    old_pid="$(cat "${pid_file}" 2>/dev/null || true)"
+    if [[ -n "${old_pid}" ]] && kill -0 "${old_pid}" 2>/dev/null; then
+      kill "${old_pid}" 2>/dev/null || true
+      sleep 0.5
+    fi
+    rm -f "${pid_file}"
+  fi
+
+  # Also generate a convenience run-nosystemd.sh launcher inside target_dir
+  cat > "${target_dir}/run-nosystemd.sh" << EOF
+#!/usr/bin/env bash
+set -euo pipefail
+cd "${target_dir}"
+set -a
+[[ -f .env ]] && source .env
+set +a
+exec "${node_bin}" "${target_dir}/dist/server.cjs"
+EOF
+  chmod +x "${target_dir}/run-nosystemd.sh"
+
+  (
+    cd "${target_dir}"
+    set -a
+    # shellcheck disable=SC1091
+    [[ -f .env ]] && source .env
+    set +a
+    if command -v setsid >/dev/null 2>&1; then
+      setsid nohup "${node_bin}" "${target_dir}/dist/server.cjs" >> "${log_file}" 2>&1 < /dev/null &
+    else
+      nohup "${node_bin}" "${target_dir}/dist/server.cjs" >> "${log_file}" 2>&1 < /dev/null &
+    fi
+    echo $! > "${pid_file}"
+  )
+
+  sleep 1.2
+  local new_pid
+  new_pid="$(cat "${pid_file}" 2>/dev/null || true)"
+  if [[ -z "${new_pid}" ]] || ! kill -0 "${new_pid}" 2>/dev/null; then
+    log_err "SM Panel non-systemd process failed to start! Last log lines:"
+    [[ -f "${log_file}" ]] && tail -n 25 "${log_file}" >&2 || true
+    exit 1
+  fi
+  log_ok "SM Panel started WITHOUT systemd (setsid/nohup PID ${new_pid}, log: ${log_file})."
+}
+
+register_systemd_service() {
+  local target_dir="$1"
+  local node_bin
+  node_bin="$(command -v node)"
+  local unit_file="/etc/systemd/system/${SERVICE_NAME}.service"
+
+  local after_line="After=network-online.target"
+  local wants_line="Wants=network-online.target"
+  if [[ "${EDITION}" == "docker" || "${EDITION}" == "both" ]]; then
+    after_line="After=network-online.target docker.service"
+    wants_line="Wants=network-online.target docker.service"
+  fi
+
+  log_info "Registering systemd service (${SERVICE_NAME}.service) for '${EDITION}' system..."
+  run_priv tee "${unit_file}" >/dev/null << EOF
 [Unit]
-Description=SM Panel — Unified Minecraft & Docker Hosting Platform
-After=network.target docker.service
-Wants=docker.service
+Description=SM Panel (${EDITION^^} Edition) — Cloud Hosting Control Plane
+${wants_line}
+${after_line}
 
 [Service]
 Type=simple
@@ -424,24 +565,55 @@ StandardError=append:${target_dir}/sm-panel.log
 [Install]
 WantedBy=multi-user.target
 EOF
-    run_priv systemctl daemon-reload
-    run_priv systemctl enable "${SERVICE_NAME}"
-    run_priv systemctl restart "${SERVICE_NAME}"
-    log_ok "systemd service '${SERVICE_NAME}' enabled and started!"
+
+  run_priv systemctl daemon-reload
+  run_priv systemctl enable "${SERVICE_NAME}"
+  run_priv systemctl restart "${SERVICE_NAME}"
+  sleep 1.2
+
+  if ! run_priv systemctl is-active --quiet "${SERVICE_NAME}"; then
+    log_err "systemd service '${SERVICE_NAME}' failed to start!"
+    run_priv systemctl status "${SERVICE_NAME}" --no-pager -l >&2 || true
+    exit 1
+  fi
+  log_ok "Verified: systemd service '${SERVICE_NAME}' is enabled and active!"
+}
+
+configure_service() {
+  local target_dir="$1"
+  if [[ "${SKIP_SERVICE}" == "true" ]]; then
+    log_info "Skipping background daemon startup (--skip-service)."
+    return 0
+  fi
+
+  # System 1: Minecraft-only OR explicit --no-systemd -> NEVER use systemd!
+  if [[ "${SERVICE_MODE}" == "nosystemd" ]]; then
+    log_info "System Mode '${EDITION}' uses non-systemd process management (systemd explicitly bypassed)."
+    # Ensure any prior systemd unit is stopped/disabled so systemd is not managing this instance
+    if is_systemd_available && [[ -f "/etc/systemd/system/${SERVICE_NAME}.service" ]]; then
+      run_priv systemctl disable --now "${SERVICE_NAME}" >/dev/null 2>&1 || true
+    fi
+    start_pid_daemon "${target_dir}"
+    return 0
+  fi
+
+  # System 2: Docker-only OR explicit --systemd -> systemd MUST be used!
+  if [[ "${SERVICE_MODE}" == "systemd" ]]; then
+    if ! is_systemd_available; then
+      log_err "Docker System mode requires systemd (/run/systemd/system), which is not active on this host."
+      log_err "Run on a systemd-enabled Linux host/VM, or pass '--no-systemd' if testing inside an unprivileged container."
+      exit 1
+    fi
+    register_systemd_service "${target_dir}"
+    return 0
+  fi
+
+  # System 3: Both (Unified) -> Use systemd when available, otherwise graceful PID fallback
+  if is_systemd_available; then
+    register_systemd_service "${target_dir}"
   else
-    log_info "systemd not active in this environment; starting background daemon with PID file..."
-    stop_daemon "${target_dir}" >/dev/null 2>&1 || true
-    (
-      cd "${target_dir}"
-      set -a
-      # shellcheck disable=SC1091
-      [[ -f .env ]] && source .env
-      set +a
-      nohup "${node_bin}" dist/server.cjs >> "${target_dir}/sm-panel.log" 2>&1 &
-      echo $! > "${target_dir}/.sm-panel.pid"
-    )
-    sleep 1
-    log_ok "SM Panel background process started (PID: $(cat "${target_dir}/.sm-panel.pid" 2>/dev/null || echo 'active'))."
+    log_warn "systemd is not active on this host; falling back to setsid/nohup PID daemon for Unified mode."
+    start_pid_daemon "${target_dir}"
   fi
 }
 
@@ -484,24 +656,45 @@ server {
     }
 }
 EOF
-    run_priv nginx -t && run_priv systemctl reload nginx 2>/dev/null || run_priv nginx -s reload 2>/dev/null || true
+    run_priv nginx -t && (run_priv systemctl reload nginx 2>/dev/null || run_priv nginx -s reload 2>/dev/null || true)
     log_ok "Nginx reverse proxy configured for http://${DOMAIN_NAME}"
   fi
 }
 
 configure_firewall() {
   if command -v ufw >/dev/null 2>&1 && run_priv ufw status 2>/dev/null | grep -q "Status: active"; then
-    log_info "Opening SM Panel, Minecraft, and VM SSH port ranges in UFW..."
+    log_info "Opening firewall ports in UFW for '${EDITION}' edition..."
     run_priv ufw allow "${PANEL_PORT}/tcp" >/dev/null 2>&1 || true
-    run_priv ufw allow 25565:25699/tcp >/dev/null 2>&1 || true
-    run_priv ufw allow 22001:22199/tcp >/dev/null 2>&1 || true
+    if [[ "${EDITION}" == "minecraft" || "${EDITION}" == "both" ]]; then
+      run_priv ufw allow 25565:25699/tcp >/dev/null 2>&1 || true
+    fi
+    if [[ "${EDITION}" == "docker" || "${EDITION}" == "both" ]]; then
+      run_priv ufw allow 22001:22199/tcp >/dev/null 2>&1 || true
+    fi
     log_ok "UFW firewall rules updated."
+  fi
+}
+
+load_saved_mode_from_env() {
+  local target_dir="$1"
+  if [[ -f "${target_dir}/.env" ]]; then
+    local saved_ed saved_mgr saved_port
+    saved_ed="$(grep "^SM_EDITION=" "${target_dir}/.env" | head -n1 | cut -d'=' -f2- | sed 's/^"//;s/"$//' || true)"
+    saved_mgr="$(grep "^SM_SERVICE_MANAGER=" "${target_dir}/.env" | head -n1 | cut -d'=' -f2- | sed 's/^"//;s/"$//' || true)"
+    saved_port="$(grep "^PORT=" "${target_dir}/.env" | head -n1 | cut -d'=' -f2- | sed 's/^"//;s/"$//' || true)"
+    [[ -n "${saved_ed}" ]] && EDITION="${saved_ed}"
+    [[ -n "${saved_mgr}" ]] && SERVICE_MODE="${saved_mgr}"
+    [[ -n "${saved_port}" ]] && PANEL_PORT="${saved_port}"
   fi
 }
 
 start_daemon() {
   local target_dir="$1"
-  if command -v systemctl >/dev/null 2>&1 && [[ -f "/etc/systemd/system/${SERVICE_NAME}.service" ]]; then
+  load_saved_mode_from_env "${target_dir}"
+
+  if [[ "${SERVICE_MODE}" == "nosystemd" ]]; then
+    start_pid_daemon "${target_dir}"
+  elif is_systemd_available && [[ -f "/etc/systemd/system/${SERVICE_NAME}.service" ]]; then
     run_priv systemctl start "${SERVICE_NAME}"
     log_ok "Started ${SERVICE_NAME} via systemd."
   else
@@ -512,7 +705,7 @@ start_daemon() {
 
 stop_daemon() {
   local target_dir="$1"
-  if command -v systemctl >/dev/null 2>&1 && [[ -f "/etc/systemd/system/${SERVICE_NAME}.service" ]]; then
+  if is_systemd_available && [[ -f "/etc/systemd/system/${SERVICE_NAME}.service" ]]; then
     run_priv systemctl stop "${SERVICE_NAME}" || true
     log_ok "Stopped ${SERVICE_NAME} systemd service."
   fi
@@ -521,7 +714,7 @@ stop_daemon() {
     pid="$(cat "${target_dir}/.sm-panel.pid" 2>/dev/null || true)"
     if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then
       kill "$pid" 2>/dev/null || true
-      log_ok "Stopped SM Panel PID ${pid}."
+      log_ok "Stopped SM Panel non-systemd PID ${pid}."
     fi
     rm -f "${target_dir}/.sm-panel.pid"
   fi
@@ -529,25 +722,24 @@ stop_daemon() {
 
 status_daemon() {
   local target_dir="$1"
-  local port="${PANEL_PORT}"
-  if [[ -f "${target_dir}/.env" ]]; then
-    port="$(grep "^PORT=" "${target_dir}/.env" | cut -d'=' -f2- || echo "${PANEL_PORT}")"
-  fi
+  load_saved_mode_from_env "${target_dir}"
 
   print_banner
   echo -e "${BOLD}Installation Directory:${NC} ${target_dir}"
-  echo -e "${BOLD}Configured Port:${NC}        ${port}"
+  echo -e "${BOLD}Active Edition:${NC}         ${EDITION}"
+  echo -e "${BOLD}Service Manager:${NC}        ${SERVICE_MODE}"
+  echo -e "${BOLD}Configured Port:${NC}        ${PANEL_PORT}"
 
-  if command -v systemctl >/dev/null 2>&1 && [[ -f "/etc/systemd/system/${SERVICE_NAME}.service" ]]; then
+  if [[ "${SERVICE_MODE}" != "nosystemd" ]] && is_systemd_available && [[ -f "/etc/systemd/system/${SERVICE_NAME}.service" ]]; then
     systemctl status "${SERVICE_NAME}" --no-pager -l || true
   elif [[ -f "${target_dir}/.sm-panel.pid" ]] && kill -0 "$(cat "${target_dir}/.sm-panel.pid")" 2>/dev/null; then
-    log_ok "Daemon process running (PID $(cat "${target_dir}/.sm-panel.pid"))"
+    log_ok "Non-systemd PID daemon running (PID $(cat "${target_dir}/.sm-panel.pid"))"
   fi
 
-  if curl -fsS "http://127.0.0.1:${port}/api/health" >/dev/null 2>&1; then
-    log_ok "Health Check Passed -> $(curl -fsS "http://127.0.0.1:${port}/api/health")"
+  if curl -fsS "http://127.0.0.1:${PANEL_PORT}/api/health" >/dev/null 2>&1; then
+    log_ok "Health Check Passed -> $(curl -fsS "http://127.0.0.1:${PANEL_PORT}/api/health")"
   else
-    log_warn "HTTP health endpoint on 127.0.0.1:${port} is not currently responding."
+    log_warn "HTTP health endpoint on 127.0.0.1:${PANEL_PORT} is not currently responding."
   fi
 }
 
@@ -569,7 +761,7 @@ create_or_reset_admin() {
   fi
 
   cd "${target_dir}"
-  NODE_NO_WARNINGS=1 SM_U="${OWNER_USER}" SM_E="${OWNER_EMAIL}" SM_P="${OWNER_PASS}" node --input-type=module -e '
+  NODE_NO_WARNINGS=1 SM_U="${OWNER_USER}" SM_E="${OWNER_EMAIL}" SM_P="${OWNER_PASS}" SM_ED="${EDITION}" SM_MGR="${SERVICE_MODE}" node --input-type=module -e '
     import { DatabaseSync } from "node:sqlite";
     import bcrypt from "bcryptjs";
     import crypto from "crypto";
@@ -581,6 +773,8 @@ create_or_reset_admin() {
     const db = new DatabaseSync(path.join(dataDir, "smpanel.sqlite"));
     const u = process.env.SM_U;
     const e = process.env.SM_E;
+    const ed = process.env.SM_ED || "both";
+    const mgr = process.env.SM_MGR || "auto";
     const hash = bcrypt.hashSync(process.env.SM_P, 10);
 
     db.exec(`CREATE TABLE IF NOT EXISTS users (
@@ -590,19 +784,25 @@ create_or_reset_admin() {
       ram_limit_mb INTEGER DEFAULT 65536, cpu_limit INTEGER DEFAULT 1600, disk_limit_gb INTEGER DEFAULT 1000,
       max_servers INTEGER DEFAULT 100, password_version INTEGER DEFAULT 0,
       created_at TEXT DEFAULT CURRENT_TIMESTAMP, updated_at TEXT DEFAULT CURRENT_TIMESTAMP
-    )`);
+    );
+    CREATE TABLE IF NOT EXISTS settings (
+      key TEXT PRIMARY KEY, value TEXT NOT NULL, category TEXT DEFAULT "general"
+    );`);
+
+    db.prepare("INSERT INTO settings (key, value, category) VALUES (\x27panel_edition\x27, ?, \x27runtime\x27) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(ed);
+    db.prepare("INSERT INTO settings (key, value, category) VALUES (\x27service_manager\x27, ?, \x27runtime\x27) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(mgr);
 
     const row = db.prepare("SELECT id FROM users WHERE lower(username) = lower(?)").get(u);
     if (row) {
-      db.prepare("UPDATE users SET email = ?, password_hash = ?, role = '\''owner'\'', status = '\''active'\'' WHERE id = ?").run(e, hash, row.id);
-      console.log("Updated existing Owner account:", u);
+      db.prepare("UPDATE users SET email = ?, password_hash = ?, role = \x27owner\x27, status = \x27active\x27 WHERE id = ?").run(e, hash, row.id);
+      console.log("Updated existing Owner account:", u, "(Edition:", ed + ")");
     } else {
       const id = "usr-" + crypto.randomUUID().slice(0, 8);
-      db.prepare("INSERT INTO users (id, username, email, password_hash, role, status, ram_limit_mb, cpu_limit, disk_limit_gb, max_servers) VALUES (?, ?, ?, ?, '\''owner'\'', '\''active'\'', 65536, 1600, 1000, 100)").run(id, u, e, hash);
-      console.log("Created new Owner account:", u);
+      db.prepare("INSERT INTO users (id, username, email, password_hash, role, status, ram_limit_mb, cpu_limit, disk_limit_gb, max_servers) VALUES (?, ?, ?, ?, \x27owner\x27, \x27active\x27, 65536, 1600, 1000, 100)").run(id, u, e, hash);
+      console.log("Created new Owner account:", u, "(Edition:", ed + ")");
     }
   '
-  log_ok "Owner credentials ready -> Username: ${OWNER_USER}"
+  log_ok "Owner credentials & '${EDITION}' edition persisted -> Username: ${OWNER_USER}"
 }
 
 prompt_interactive_install() {
@@ -610,7 +810,7 @@ prompt_interactive_install() {
     return 0
   fi
 
-  echo -e "${BOLD}Configure SM Panel Installation:${NC}"
+  echo -e "${BOLD}Configure SM Panel (${EDITION^^} System):${NC}"
   local default_dir
   default_dir="$(resolve_install_dir)"
   read -rp "  Installation Directory [${default_dir}]: " inp_dir
@@ -639,24 +839,42 @@ prompt_interactive_install() {
 
 interactive_menu() {
   print_banner
-  echo -e "  ${ORANGE}1)${NC} Full Production Install (Node 22 + Java 21 + Docker + Build + Service)"
-  echo -e "  ${ORANGE}2)${NC} Local Checkout Setup & Build (Current Directory)"
-  echo -e "  ${ORANGE}3)${NC} Update SM Panel"
-  echo -e "  ${ORANGE}4)${NC} Check Service Status & Health"
-  echo -e "  ${ORANGE}5)${NC} Create / Reset Owner Admin Account"
-  echo -e "  ${ORANGE}6)${NC} Restart SM Panel"
-  echo -e "  ${ORANGE}7)${NC} Uninstall SM Panel"
+  echo -e "  ${BOLD}Choose System Deployment Mode:${NC}"
+  echo -e "  ${ORANGE}1)${NC} Install ${BOLD}Minecraft System Panel ONLY${NC}  ${GRAY}(NO systemd used — PID/nohup daemon + OpenJDK 21)${NC}"
+  echo -e "  ${ORANGE}2)${NC} Install ${BOLD}Docker VM System Panel ONLY${NC}  ${GRAY}(systemd service used + Docker Engine)${NC}"
+  echo -e "  ${ORANGE}3)${NC} Install ${BOLD}BOTH (Minecraft + Docker)${NC}    ${GRAY}(Full unified platform + systemd)${NC}"
+  echo -e "  ${GRAY}──────────────────────────────────────────────────────────────────────────────${NC}"
+  echo -e "  ${ORANGE}4)${NC} Local Checkout Setup & Build (Current Directory)"
+  echo -e "  ${ORANGE}5)${NC} Update SM Panel"
+  echo -e "  ${ORANGE}6)${NC} Check Service Status & Health"
+  echo -e "  ${ORANGE}7)${NC} Create / Reset Owner Admin Account"
+  echo -e "  ${ORANGE}8)${NC} Restart SM Panel"
+  echo -e "  ${ORANGE}9)${NC} Uninstall SM Panel"
   echo -e "  ${ORANGE}0)${NC} Exit"
   echo ""
-  read -rp "Select an option [1-7, 0]: " choice
+  read -rp "Select an option [1-9, 0]: " choice
   case "$choice" in
-    1) ACTION="install" ;;
-    2) ACTION="local" ;;
-    3) ACTION="update" ;;
-    4) ACTION="status" ;;
-    5) ACTION="create-admin" ;;
-    6) ACTION="restart" ;;
-    7) ACTION="uninstall" ;;
+    1)
+      ACTION="install"
+      SERVICE_MODE="nosystemd"
+      normalize_edition "minecraft"
+      ;;
+    2)
+      ACTION="install"
+      SERVICE_MODE="systemd"
+      normalize_edition "docker"
+      ;;
+    3)
+      ACTION="install"
+      SERVICE_MODE="auto"
+      normalize_edition "both"
+      ;;
+    4) ACTION="local" ;;
+    5) ACTION="update" ;;
+    6) ACTION="status" ;;
+    7) ACTION="create-admin" ;;
+    8) ACTION="restart" ;;
+    9) ACTION="uninstall" ;;
     0) exit 0 ;;
     *) log_err "Invalid option"; exit 1 ;;
   esac
@@ -668,20 +886,30 @@ print_summary() {
   host_ip="$(hostname -I 2>/dev/null | awk '{print $1}' || echo '127.0.0.1')"
   [[ -z "$host_ip" ]] && host_ip="127.0.0.1"
 
-  echo ""
-  echo -e "${ORANGE}╭──────────────────────────────────────────────────────────────────────╮${NC}"
-  echo -e "${ORANGE}│${NC}  ${GREEN}${BOLD}✔ SM PANEL INSTALLATION COMPLETE!${NC}                                  ${ORANGE}│${NC}"
-  echo -e "${ORANGE}├──────────────────────────────────────────────────────────────────────┤${NC}"
-  if [[ -n "${DOMAIN_NAME}" ]]; then
-    echo -e "${ORANGE}│${NC}  ${BOLD}Panel URL:${NC}       http://${DOMAIN_NAME}                             "
+  local mode_desc
+  if [[ "${EDITION}" == "minecraft" ]]; then
+    mode_desc="Minecraft System Only (NO systemd — PID daemon)"
+  elif [[ "${EDITION}" == "docker" ]]; then
+    mode_desc="Docker VM System Only (systemd service)"
+  else
+    mode_desc="Unified Both: Minecraft + Docker (${SERVICE_MODE})"
   fi
-  echo -e "${ORANGE}│${NC}  ${BOLD}Direct URL:${NC}      http://${host_ip}:${PANEL_PORT}                   "
-  echo -e "${ORANGE}│${NC}  ${BOLD}Install Path:${NC}    ${target_dir}                                     "
-  echo -e "${ORANGE}│${NC}  ${BOLD}Owner Login:${NC}     ${OWNER_USER}  (${OWNER_EMAIL})                   "
-  echo -e "${ORANGE}│${NC}  ${BOLD}Owner Password:${NC}  ${OWNER_PASS}                                     "
-  echo -e "${ORANGE}├──────────────────────────────────────────────────────────────────────┤${NC}"
-  echo -e "${ORANGE}│${NC}  ${CYAN}Manage:${NC} bash installer.sh {status|restart|stop|update|create-admin} "
-  echo -e "${ORANGE}╰──────────────────────────────────────────────────────────────────────╯${NC}"
+
+  echo ""
+  echo -e "${ORANGE}╭──────────────────────────────────────────────────────────────────────────╮${NC}"
+  echo -e "${ORANGE}│${NC}  ${GREEN}${BOLD}✔ SM PANEL INSTALLATION COMPLETE!${NC}                                      ${ORANGE}│${NC}"
+  echo -e "${ORANGE}├──────────────────────────────────────────────────────────────────────────┤${NC}"
+  echo -e "${ORANGE}│${NC}  ${BOLD}System Mode:${NC}     ${mode_desc}"
+  if [[ -n "${DOMAIN_NAME}" ]]; then
+    echo -e "${ORANGE}│${NC}  ${BOLD}Panel URL:${NC}       http://${DOMAIN_NAME}"
+  fi
+  echo -e "${ORANGE}│${NC}  ${BOLD}Direct URL:${NC}      http://${host_ip}:${PANEL_PORT}"
+  echo -e "${ORANGE}│${NC}  ${BOLD}Install Path:${NC}    ${target_dir}"
+  echo -e "${ORANGE}│${NC}  ${BOLD}Owner Login:${NC}     ${OWNER_USER}  (${OWNER_EMAIL})"
+  echo -e "${ORANGE}│${NC}  ${BOLD}Owner Password:${NC}  ${OWNER_PASS}"
+  echo -e "${ORANGE}├──────────────────────────────────────────────────────────────────────────┤${NC}"
+  echo -e "${ORANGE}│${NC}  ${CYAN}Manage:${NC} bash installer.sh {status|restart|stop|start|update|create-admin}"
+  echo -e "${ORANGE}╰──────────────────────────────────────────────────────────────────────────╯${NC}"
 }
 
 # Entrypoint Dispatch
@@ -718,7 +946,8 @@ case "${ACTION}" in
 
   update)
     print_banner
-    log_info "Updating SM Panel at ${TARGET_DIR}..."
+    load_saved_mode_from_env "${TARGET_DIR}"
+    log_info "Updating SM Panel (${EDITION}) at ${TARGET_DIR}..."
     if [[ -d "${TARGET_DIR}/.git" ]]; then
       git -C "${TARGET_DIR}" pull --ff-only || log_warn "Git pull skipped."
     fi
@@ -748,6 +977,7 @@ case "${ACTION}" in
     ;;
 
   create-admin)
+    load_saved_mode_from_env "${TARGET_DIR}"
     create_or_reset_admin "${TARGET_DIR}"
     ;;
 
@@ -758,7 +988,7 @@ case "${ACTION}" in
       [[ "${confirm,,}" != "y" ]] && { log_info "Uninstall cancelled."; exit 0; }
     fi
     stop_daemon "${TARGET_DIR}" || true
-    if [[ -f "/etc/systemd/system/${SERVICE_NAME}.service" ]]; then
+    if is_systemd_available && [[ -f "/etc/systemd/system/${SERVICE_NAME}.service" ]]; then
       run_priv systemctl disable "${SERVICE_NAME}" 2>/dev/null || true
       run_priv rm -f "/etc/systemd/system/${SERVICE_NAME}.service"
       run_priv systemctl daemon-reload 2>/dev/null || true
@@ -766,7 +996,7 @@ case "${ACTION}" in
     local_repo="$(detect_repo_dir)"
     if [[ -n "${local_repo}" && "$(cd "${local_repo}" && pwd)" == "$(cd "${TARGET_DIR}" 2>/dev/null && pwd)" ]]; then
       log_warn "Refusing to delete active Git repository (${TARGET_DIR}); cleaned build/service artifacts instead."
-      rm -rf "${TARGET_DIR}/dist" "${TARGET_DIR}/.sm-panel.pid"
+      rm -rf "${TARGET_DIR}/dist" "${TARGET_DIR}/.sm-panel.pid" "${TARGET_DIR}/run-nosystemd.sh"
     else
       run_priv rm -rf "${TARGET_DIR}"
       log_ok "Removed ${TARGET_DIR}"

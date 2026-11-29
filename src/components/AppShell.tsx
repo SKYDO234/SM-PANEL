@@ -44,6 +44,15 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   });
 
   const isAdmin = user?.role === "owner" || user?.role === "admin";
+  const edition = panelSettings.panel_edition || "both";
+  const allowMc = edition === "minecraft" || edition === "both";
+  const allowDocker = edition === "docker" || edition === "both";
+  const editionSubtext =
+    edition === "minecraft"
+      ? "Minecraft Cloud (No-Systemd)"
+      : edition === "docker"
+      ? "Docker VM Cloud (Systemd)"
+      : "MC + Docker Cloud";
 
   const fetchNotifications = async () => {
     try {
@@ -139,7 +148,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
                   PRO
                 </span>
               </div>
-              <p className="text-[11px] text-zinc-500 leading-none mt-0.5">MC + Docker Cloud</p>
+              <p className="text-[11px] text-zinc-500 leading-none mt-0.5">{editionSubtext}</p>
             </div>
           </Link>
           <button
@@ -174,30 +183,36 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
                   Dashboard
                 </span>
               </NavLink>
-              <NavLink to="/minecraft" className={navLinkClass}>
-                <span className="flex items-center gap-2.5">
-                  <Gamepad2 className="w-4 h-4" />
-                  Minecraft Servers
-                </span>
-                <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
-                  JTG
-                </span>
-              </NavLink>
-              <NavLink to="/docker" className={navLinkClass}>
-                <span className="flex items-center gap-2.5">
-                  <Container className="w-4 h-4" />
-                  Docker VMs & Apps
-                </span>
-                <span className="text-[10px] px-1.5 py-0.5 rounded bg-sky-500/10 text-sky-400 border border-sky-500/20">
-                  dpanel
-                </span>
-              </NavLink>
-              <NavLink to="/images" className={navLinkClass}>
-                <span className="flex items-center gap-2.5">
-                  <Boxes className="w-4 h-4" />
-                  OS & Container Images
-                </span>
-              </NavLink>
+              {allowMc && (
+                <NavLink to="/minecraft" className={navLinkClass}>
+                  <span className="flex items-center gap-2.5">
+                    <Gamepad2 className="w-4 h-4" />
+                    Minecraft Servers
+                  </span>
+                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
+                    JTG
+                  </span>
+                </NavLink>
+              )}
+              {allowDocker && (
+                <>
+                  <NavLink to="/docker" className={navLinkClass}>
+                    <span className="flex items-center gap-2.5">
+                      <Container className="w-4 h-4" />
+                      Docker VMs & Apps
+                    </span>
+                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-sky-500/10 text-sky-400 border border-sky-500/20">
+                      dpanel
+                    </span>
+                  </NavLink>
+                  <NavLink to="/images" className={navLinkClass}>
+                    <span className="flex items-center gap-2.5">
+                      <Boxes className="w-4 h-4" />
+                      OS & Container Images
+                    </span>
+                  </NavLink>
+                </>
+              )}
             </div>
           </div>
 
