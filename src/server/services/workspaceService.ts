@@ -5,6 +5,7 @@ import extract from "extract-zip";
 import cron, { ScheduledTask } from "node-cron";
 import crypto from "crypto";
 import { BACKUPS_DIR, MC_SERVERS_DIR, VM_SERVERS_DIR, db, logActivity } from "../db.js";
+import { extractArchive } from "../utils/extract.js";
 import {
   startMinecraftServer,
   stopMinecraftServer,
@@ -110,10 +111,11 @@ export async function unzipWorkspaceArchive(
   targetType: "mc" | "vm",
   targetId: string,
   archiveRelPath: string
-): Promise<void> {
+): Promise<{ method: string }> {
   const { fullPath } = resolveSafeWorkspacePath(targetType, targetId, archiveRelPath);
   const targetDir = path.dirname(fullPath);
-  await extract(fullPath, { dir: targetDir });
+  const res = await extractArchive(fullPath, targetDir);
+  return { method: res.method };
 }
 
 export async function createTargetBackup(

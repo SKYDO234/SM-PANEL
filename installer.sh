@@ -352,27 +352,46 @@ ensure_java() {
 
   if command -v java >/dev/null 2>&1; then
     log_ok "Java runtime already available: $(java -version 2>&1 | head -n 1)"
-    return 0
+  else
+    log_info "Installing OpenJDK 21 & 17 for real JTG Minecraft Paper/Purpur/Fabric/Vanilla servers..."
+    local pm
+    pm="$(detect_pkg_manager)"
+    case "$pm" in
+      apt)
+        run_priv apt-get update -y && run_priv apt-get install -y openjdk-21-jre-headless openjdk-17-jre-headless wget || \
+        run_priv apt-get install -y openjdk-21-jre-headless || \
+        run_priv apt-get install -y default-jre-headless || log_warn "Could not install OpenJDK automatically."
+        ;;
+      dnf|yum)
+        run_priv "$pm" install -y java-21-openjdk-headless java-17-openjdk-headless wget || log_warn "Java install skipped."
+        ;;
+      apk)
+        run_priv apk add --no-cache openjdk21-jre-headless openjdk17-jre-headless wget || log_warn "Java install skipped."
+        ;;
+      *)
+        log_warn "Skipping automatic Java install on this OS."
+        ;;
+    esac
   fi
 
-  log_info "Installing OpenJDK 21 for Minecraft Paper/Purpur/Fabric servers..."
-  local pm
-  pm="$(detect_pkg_manager)"
-  case "$pm" in
-    apt)
-      run_priv apt-get update -y && run_priv apt-get install -y openjdk-21-jre-headless || \
-      run_priv apt-get install -y default-jre-headless || log_warn "Could not install OpenJDK automatically; built-in Minecraft sandbox daemon remains available."
-      ;;
-    dnf|yum)
-      run_priv "$pm" install -y java-21-openjdk-headless || log_warn "Java install skipped."
-      ;;
-    apk)
-      run_priv apk add --no-cache openjdk21-jre-headless || log_warn "Java install skipped."
-      ;;
-    *)
-      log_warn "Skipping automatic Java install on this OS."
-      ;;
-  esac
+  # Pre-seed official Playit.gg tunnel agent binary if not yet installed
+  if ! command -v playit >/dev/null 2>&1; then
+    local arch playit_url
+    arch="$(uname -m)"
+    case "$arch" in
+      aarch64|arm64) playit_url="https://github.com/playit-cloud/playit-agent/releases/download/v0.15.26/playit-linux-aarch64" ;;
+      armv7l)        playit_url="https://github.com/playit-cloud/playit-agent/releases/download/v0.15.26/playit-linux-armv7" ;;
+      *)             playit_url="https://github.com/playit-cloud/playit-agent/releases/download/v0.15.26/playit-linux-amd64" ;;
+    esac
+    log_info "Pre-downloading official Playit.gg tunnel agent (${arch})..."
+    if curl -fsSL "${playit_url}" -o /tmp/playit-agent 2>/dev/null; then
+      chmod +x /tmp/playit-agent
+      run_priv mv /tmp/playit-agent /usr/local/bin/playit 2>/dev/null || rm -f /tmp/playit-agent
+      command -v playit >/dev/null 2>&1 && log_ok "Playit.gg agent installed at $(command -v playit)"
+    else
+      log_warn "Playit binary pre-download skipped (will download on-demand when starting a tunnel)."
+    fi
+  fi
 }
 
 ensure_docker() {

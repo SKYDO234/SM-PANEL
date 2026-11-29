@@ -4,14 +4,18 @@ import { Gamepad2, Container, Server, Cpu, MemoryStick, HardDrive, Rocket, Plus,
 import { io } from "socket.io-client";
 import { api } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
+import { JAVA_VERSION_OPTIONS } from "../utils/minecraftJava";
 
 const MC_SOFTWARES = [
   { id: "PAPER", name: "PaperMC", desc: "High-performance Spigot fork with async chunk & plugin support" },
   { id: "PURPUR", name: "Purpur", desc: "Drop-in Paper replacement with extensive gameplay customization" },
+  { id: "SPIGOT", name: "Spigot / Bukkit", desc: "Classic plugin-ready server software compatible with Bukkit plugins" },
   { id: "FABRIC", name: "Fabric", desc: "Lightweight, modular mod loader for modern Minecraft versions" },
-  { id: "FORGE", name: "Forge / NeoForge", desc: "Classic heavy-duty modpack loader" },
   { id: "VANILLA", name: "Vanilla Mojang", desc: "Official unmodified Minecraft Java server" },
   { id: "VELOCITY", name: "Velocity Proxy", desc: "Next-gen proxy network connecting multiple servers" },
+  { id: "BUNGEECORD", name: "BungeeCord / Waterfall", desc: "Classic proxy network bridge for multi-server hubs" },
+  { id: "NODEJS", name: "Node.js App / Bot", desc: "Run Discord bots, web APIs, or JS microservices natively" },
+  { id: "PYTHON", name: "Python 3 App / Bot", desc: "Run Python scripts, Discord.py bots, or FastAPI/HTTP apps" },
 ];
 
 export default function DeployPage() {
@@ -48,12 +52,14 @@ export default function DeployPage() {
   const [mcName, setMcName] = useState("Survival-Realm");
   const [mcSoftware, setMcSoftware] = useState("PAPER");
   const [mcVersion, setMcVersion] = useState("1.21.4");
+  const [mcJavaVersion, setMcJavaVersion] = useState("");
+  const [mcRuntimeType, setMcRuntimeType] = useState<"local" | "docker">("local");
   const [mcPort, setMcPort] = useState("");
   const [mcRam, setMcRam] = useState(4096);
   const [mcCpu, setMcCpu] = useState(200);
   const [mcDisk, setMcDisk] = useState(25);
   const [mcMaxPlayers, setMcMaxPlayers] = useState(30);
-  const [mcMotd, setMcMotd] = useState("§6§lSM PANEL §8» §fPowered by Cloud Compute");
+  const [mcMotd, setMcMotd] = useState("§6§lSM PANEL §8» §fPowered by JTG Engine");
 
   // Docker VM fields
   const [vmName, setVmName] = useState("ubuntu-cloud-vm");
@@ -134,6 +140,8 @@ export default function DeployPage() {
           name: mcName,
           software: mcSoftware,
           version: mcVersion,
+          java_version: mcJavaVersion || undefined,
+          runtime_type: mcRuntimeType,
           port: mcPort ? Number(mcPort) : undefined,
           ram_mb: mcRam,
           cpu_limit: mcCpu,
@@ -343,9 +351,9 @@ export default function DeployPage() {
               </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
               <div>
-                <label className="block text-xs font-semibold text-zinc-300 mb-1.5">Game Version</label>
+                <label className="block text-xs font-semibold text-zinc-300 mb-1.5">Version</label>
                 <select value={mcVersion} onChange={(e) => setMcVersion(e.target.value)} className="w-full sm-input font-mono">
                   {versions.map((v) => (
                     <option key={v} value={v}>
@@ -355,6 +363,33 @@ export default function DeployPage() {
                 </select>
               </div>
               <div>
+                <label className="block text-xs font-semibold text-zinc-300 mb-1.5">Execution Runtime</label>
+                <select
+                  value={mcRuntimeType}
+                  onChange={(e) => setMcRuntimeType(e.target.value as "local" | "docker")}
+                  className="w-full sm-input"
+                >
+                  <option value="local">Local Process (Direct JVM / Node / Python)</option>
+                  {allowDocker && <option value="docker">Docker Container (itzg/minecraft-server)</option>}
+                </select>
+              </div>
+              {!["NODEJS", "PYTHON"].includes(mcSoftware) && (
+                <div>
+                  <label className="block text-xs font-semibold text-zinc-300 mb-1.5">Java JDK Version</label>
+                  <select
+                    value={mcJavaVersion}
+                    onChange={(e) => setMcJavaVersion(e.target.value)}
+                    className="w-full sm-input"
+                  >
+                    {JAVA_VERSION_OPTIONS.map((j) => (
+                      <option key={j.value} value={j.value}>
+                        {j.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+              <div>
                 <label className="block text-xs font-semibold text-zinc-300 mb-1.5">Max Players</label>
                 <input
                   type="number"
@@ -363,14 +398,15 @@ export default function DeployPage() {
                   className="w-full sm-input"
                 />
               </div>
-              <div>
-                <label className="block text-xs font-semibold text-zinc-300 mb-1.5">MOTD</label>
-                <input
-                  value={mcMotd}
-                  onChange={(e) => setMcMotd(e.target.value)}
-                  className="w-full sm-input"
-                />
-              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-zinc-300 mb-1.5">MOTD</label>
+              <input
+                value={mcMotd}
+                onChange={(e) => setMcMotd(e.target.value)}
+                className="w-full sm-input"
+              />
             </div>
 
             {/* Resource Sliders */}

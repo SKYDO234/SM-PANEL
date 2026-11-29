@@ -5,7 +5,7 @@
   "type": "module",
   "description": "SM Panel - Unified Minecraft & Docker VM/Container Hosting Platform",
   "scripts": {
-    "dev": "NODE_NO_WARNINGS=1 tsx watch server.ts",
+    "dev": "NODE_NO_WARNINGS=1 tsx watch --ignore '.data/**' --ignore 'dist/**' server.ts",
     "build:daemon": "node scripts/build-daemon.mjs",
     "build": "node scripts/build-daemon.mjs && vite build && esbuild server.ts --bundle --platform=node --format=cjs --packages=external --sourcemap --outfile=dist/server.cjs",
     "start": "NODE_NO_WARNINGS=1 node dist/server.cjs",
