@@ -280,7 +280,75 @@ function appendServerLog(serverId, text) {
   safeEmit("server:log", { serverId, text: formatted });
 }
 
-// Self-contained Node child runner when no real >500KB Java JAR or Java binary is installed on the host
+function httpsDownloadToFile(urlStr, destPath, redirects = 0) {
+  if (redirects > 5) return Promise.reject(new Error("Too many redirects"));
+  return new Promise((resolve, reject) => {
+    const lib = urlStr.startsWith("https:") ? https : http;
+    const req = lib.get(urlStr, { headers: { "User-Agent": "SM-Panel-zkdaemon/2.0" }, timeout: 90000 }, (res) => {
+      if (res.statusCode && res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+        res.resume();
+        const nextUrl = new URL(res.headers.location, urlStr).toString();
+        return httpsDownloadToFile(nextUrl, destPath, redirects + 1).then(resolve, reject);
+      }
+      if (!res.statusCode || res.statusCode >= 400) {
+        res.resume();
+        return reject(new Error(`HTTP ${res.statusCode}`));
+      }
+      const out = fs.createWriteStream(destPath);
+      res.pipe(out);
+      out.on("finish", () => out.close(() => resolve()));
+      out.on("error", reject);
+    });
+    req.on("timeout", () => {
+      req.destroy();
+      reject(new Error("timeout"));
+    });
+    req.on("error", reject);
+  });
+}
+
+async function downloadRemoteServerJar(software, version, jarPath) {
+  const sw = String(software || "PAPER").toLowerCase();
+  const ver = String(version || "1.21.4").trim();
+  if (sw === "nodejs" || sw === "node" || sw === "python" || sw === "python3") return;
+
+  const tmpPath = `${jarPath}.${Date.now()}.tmp`;
+  try {
+    if (sw === "purpur") {
+      await httpsDownloadToFile(`https://api.purpurmc.org/v2/purpur/${ver}/latest/download`, tmpPath);
+    } else if (sw === "velocity") {
+      const meta = JSON.parse(await httpGetText("https://api.papermc.io/v2/projects/velocity", 10000));
+      const vList = meta.versions || [];
+      const tv = vList.includes(ver) ? ver : vList[vList.length - 1];
+      const bMeta = JSON.parse(await httpGetText(`https://api.papermc.io/v2/projects/velocity/versions/${tv}/builds`, 10000));
+      const b = bMeta.builds[bMeta.builds.length - 1];
+      const fn = b.downloads.application.name;
+      await httpsDownloadToFile(`https://api.papermc.io/v2/projects/velocity/versions/${tv}/builds/${b.build}/downloads/${fn}`, tmpPath);
+    } else {
+      // PaperMC v2 default + Purpur fallback
+      try {
+        const meta = JSON.parse(await httpGetText("https://api.papermc.io/v2/projects/paper", 10000));
+        const vList = meta.versions || [];
+        const tv = vList.includes(ver) ? ver : vList[vList.length - 1];
+        const bMeta = JSON.parse(await httpGetText(`https://api.papermc.io/v2/projects/paper/versions/${tv}/builds`, 10000));
+        const b = bMeta.builds[bMeta.builds.length - 1];
+        const fn = b.downloads.application.name;
+        await httpsDownloadToFile(`https://api.papermc.io/v2/projects/paper/versions/${tv}/builds/${b.build}/downloads/${fn}`, tmpPath);
+      } catch {
+        await httpsDownloadToFile(`https://api.purpurmc.org/v2/purpur/${ver}/latest/download`, tmpPath);
+      }
+    }
+    const st = await fs.stat(tmpPath).catch(() => null);
+    if (st && st.size >= 500 * 1024) {
+      await fs.move(tmpPath, jarPath, { overwrite: true });
+    } else {
+      await fs.remove(tmpPath).catch(() => {});
+    }
+  } catch (err) {
+    await fs.remove(tmpPath).catch(() => {});
+    logWarn(`Could not download ${software} ${version} JAR on remote node: ${err.message}`);
+  }
+}
 const FALLBACK_MC_WORKER_CODE = `
 const fs = require("fs");
 const path = require("path");
@@ -433,8 +501,9 @@ async function provisionWorkspace(payload) {
   }
 
   const jarPath = path.join(dir, serverJar);
-  if (!(await fs.pathExists(jarPath))) {
-    await fs.writeFile(jarPath, Buffer.from(`PK\x03\x04ZKDAEMON-PLACEHOLDER:${software}:${version}`));
+  const existingJar = await fs.stat(jarPath).catch(() => null);
+  if (!existingJar || existingJar.size < 500 * 1024) {
+    await downloadRemoteServerJar(software, version, jarPath);
   }
 
   return { provisioned: true, dir };
@@ -475,21 +544,30 @@ async function startServerProcess(payload) {
       stdio: ["pipe", "pipe", "pipe"],
     });
   } else {
-    const jarFull = path.join(cwd, serverJar);
-    const jarStat = await fs.stat(jarFull).catch(() => null);
+    let jarFull = path.join(cwd, serverJar);
+    let jarStat = await fs.stat(jarFull).catch(() => null);
     const javaVer = await detectJavaVersion();
-    // Real runnable Minecraft server JARs are multi-megabyte archives; smaller uploaded jars may be synthetic test artifacts without Main-Class
-    const hasRealRunnableJar = Boolean(javaVer && jarStat && jarStat.size > 100 * 1024 * 1024);
+
+    if (javaVer && (!jarStat || jarStat.size < 500 * 1024)) {
+      await downloadRemoteServerJar(software, version, jarFull);
+      jarStat = await fs.stat(jarFull).catch(() => null);
+    }
+
+    const hasRealRunnableJar = Boolean(javaVer && jarStat && jarStat.size >= 500 * 1024);
 
     if (hasRealRunnableJar && startupCmd !== "mock") {
       appendServerLog(
         serverId,
-        `[zkdaemon] Launching JVM: java -Xms256M -Xmx${ramMb}M -jar ${serverJar} nogui`
+        `[zkdaemon] Launching JVM: java -Xms256M -Xmx${ramMb}M -XX:+UseG1GC -jar ${serverJar} nogui --nojline`
       );
-      child = spawn("java", [`-Xms256M`, `-Xmx${ramMb}M`, "-jar", serverJar, "nogui"], {
-        cwd,
-        stdio: ["pipe", "pipe", "pipe"],
-      });
+      child = spawn(
+        "java",
+        [`-Xms256M`, `-Xmx${ramMb}M`, "-XX:+UseG1GC", "-jar", serverJar, "nogui", "--nojline"],
+        {
+          cwd,
+          stdio: ["pipe", "pipe", "pipe"],
+        }
+      );
     } else {
       if (jarStat && jarStat.size > 1024) {
         appendServerLog(

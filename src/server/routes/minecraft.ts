@@ -22,10 +22,31 @@ import {
   sendMinecraftCommand,
   getMinecraftLiveStats,
   getMinecraftLogs,
-  getMinecraftVersions,
+  getMinecraftVersionsDynamic,
   getJavaForMcVersion,
+  appendMcLog,
   CURATED_CATALOG,
 } from "../services/minecraftRuntime.js";
+import { downloadJar } from "../services/jarDownloader.js";
+import {
+  getPlayitStatus,
+  startPlayitTunnel,
+  stopPlayitTunnel,
+  resetPlayitTunnel,
+} from "../services/playitService.js";
+import { getActiveSftpPort } from "../services/sftpService.js";
+import {
+  inspectServerWorld,
+  analyzeWorldArchive,
+  importWorldArchive,
+  setLevelNameInProperties,
+} from "../services/worldService.js";
+import {
+  searchModrinthProjects,
+  getModrinthVersions,
+  resolveModrinthVersionAndFile,
+  downloadAddonFileSafely,
+} from "../services/modrinthService.js";
 import {
   listWorkspaceDirectory,
   resolveSafeWorkspacePath,
@@ -64,12 +85,13 @@ function allocateFreeMcPort(requestedPort?: number): number {
   return 25700 + Math.floor(Math.random() * 500);
 }
 
-// Available Minecraft versions per software
-router.get("/versions", (req, res) => {
+// Available Minecraft/App versions per software (dynamic PaperMC Fill v3 + curated fallback)
+router.get("/versions", async (req, res) => {
   const software = String(req.query.software || "PAPER");
+  const versions = await getMinecraftVersionsDynamic(software);
   res.json({
     software: software.toUpperCase(),
-    versions: getMinecraftVersions(software),
+    versions,
   });
 });
 
@@ -80,21 +102,50 @@ router.get("/check-port", (req, res) => {
   res.json({ port, inUse: Boolean(row) });
 });
 
-// Curated Plugins & Mods catalog search (works completely offline + supports filtering)
-router.get("/catalog", (req, res) => {
-  const category = String(req.query.category || "plugin").toLowerCase();
-  const q = String(req.query.q || "").toLowerCase().trim();
+// Live Modrinth + Offline Curated Addons catalog search
+router.get("/catalog", async (req, res) => {
+  const category = String(req.query.category || "plugin").toLowerCase() === "mod" ? "mod" : "plugin";
+  const q = String(req.query.q || "").trim();
+
+  // Attempt live Modrinth search first (ported from JTG PluginManager / ModManager)
+  const modrinthHits = await searchModrinthProjects(q, category, 24);
+  if (modrinthHits && modrinthHits.length > 0) {
+    const items = modrinthHits.map((h) => ({
+      id: h.project_id,
+      project_id: h.project_id,
+      slug: h.slug,
+      title: h.title,
+      author: h.author || "Modrinth Creator",
+      description: h.description,
+      downloads:
+        h.downloads >= 1_000_000
+          ? `${(h.downloads / 1_000_000).toFixed(1)}M`
+          : h.downloads >= 1_000
+          ? `${(h.downloads / 1_000).toFixed(1)}K`
+          : String(h.downloads || 0),
+      category,
+      source: "modrinth",
+      iconUrl: h.icon_url || "",
+      iconColor: category === "mod" ? "#10b981" : "#f97316",
+      latestVersion: h.latest_version || "Auto",
+    }));
+    return res.json({ source: "modrinth", items });
+  }
+
+  // Fallback to curated built-in catalog when offline / sandboxed
+  const lowerQ = q.toLowerCase();
   const items = CURATED_CATALOG.filter((item) => {
     if (category && item.category !== category) return false;
-    if (!q) return true;
+    if (!lowerQ) return true;
     return (
-      item.title.toLowerCase().includes(q) ||
-      item.description.toLowerCase().includes(q) ||
-      item.author.toLowerCase().includes(q) ||
-      item.slug.toLowerCase().includes(q)
+      item.title.toLowerCase().includes(lowerQ) ||
+      item.description.toLowerCase().includes(lowerQ) ||
+      item.author.toLowerCase().includes(lowerQ) ||
+      item.slug.toLowerCase().includes(lowerQ)
     );
-  });
-  res.json({ items });
+  }).map((c) => ({ ...c, source: "curated" }));
+
+  res.json({ source: "curated", items });
 });
 
 // List accessible Minecraft servers
@@ -138,7 +189,7 @@ router.get("/", async (req, res) => {
   }
 });
 
-// Create Minecraft server
+// Create Minecraft / App server
 router.post("/", async (req, res) => {
   try {
     if (getActiveEdition() === "docker") {
@@ -161,6 +212,10 @@ router.post("/", async (req, res) => {
       motd = "An SM Panel Minecraft Server",
       max_players = 20,
       runtime_type = "local",
+      docker_image = "",
+      startup_command = "",
+      server_jar = "server.jar",
+      ip_alias = "",
       autoStart = true,
     } = req.body;
 
@@ -207,15 +262,16 @@ router.post("/", async (req, res) => {
     const id = "mc-" + crypto.randomUUID().slice(0, 8);
     const allocatedPort = allocateFreeMcPort(port ? parseInt(String(port), 10) : undefined);
     const resolvedJava = java_version || getJavaForMcVersion(version, software);
-    const sftpUser = `sm_${id.replace("-", "")}`;
-    const sftpPass = crypto.randomBytes(8).toString("hex");
+    const sftpUser = `srv_${id.replace("mc-", "")}`;
+    const sftpPass = crypto.randomBytes(8).toString("hex") + "!";
+    const effectiveRuntime = runtime_type === "docker" ? "docker" : "local";
 
     db.prepare(`
       INSERT INTO mc_servers (
-        id, name, owner_id, node_id, software, version, java_version, port,
-        ram_mb, cpu_limit, disk_gb, runtime_type, container_id, motd, max_players,
-        status, sftp_username, sftp_password
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'stopped', ?, ?)
+        id, name, owner_id, node_id, software, version, java_version, port, ip_alias,
+        ram_mb, cpu_limit, disk_gb, runtime_type, container_id, docker_image, startup_command,
+        server_jar, motd, max_players, status, sftp_username, sftp_password
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'stopped', ?, ?)
     `).run(
       id,
       String(name).trim(),
@@ -225,11 +281,15 @@ router.post("/", async (req, res) => {
       String(version),
       String(resolvedJava),
       allocatedPort,
+      String(ip_alias || ""),
       Number(ram_mb) || 2048,
       Number(cpu_limit) || 200,
       Number(disk_gb) || 20,
-      runtime_type,
-      `local-${id}`,
+      effectiveRuntime,
+      `${effectiveRuntime}-${id}`,
+      String(docker_image || ""),
+      String(startup_command || ""),
+      String(server_jar || "server.jar"),
       String(motd),
       Number(max_players) || 20,
       sftpUser,
@@ -237,15 +297,19 @@ router.post("/", async (req, res) => {
     );
 
     const created = db.prepare("SELECT * FROM mc_servers WHERE id = ?").get(id) as any;
-    await provisionMinecraftFiles(created);
+    await provisionMinecraftFiles(created, true);
 
     if (autoStart) {
-      await startMinecraftServer(id);
+      try {
+        await startMinecraftServer(id);
+      } catch (startErr: any) {
+        appendMcLog(id, `[Startup Notice] ${startErr.message}`);
+      }
     }
 
     createNotification(
       targetOwner,
-      `Minecraft Server Created: ${created.name}`,
+      `Server Created: ${created.name}`,
       `${created.software} ${created.version} provisioned on port ${allocatedPort}.`,
       "success",
       `/minecraft/${id}`
@@ -288,10 +352,21 @@ function withMcServer(perm = "console") {
   };
 }
 
-// Get single server + live stats
+// Get single server + live stats + JAR status
 router.get("/:id", withMcServer("console"), async (req: any, res) => {
   const live = await getMinecraftLiveStats(req.mcServer.id);
-  res.json({ server: req.mcServer, stats: live });
+  const jarName = req.mcServer.server_jar || "server.jar";
+  const jarPath = path.join(MC_SERVERS_DIR, req.mcServer.id, jarName);
+  const jarStat = await fs.stat(jarPath).catch(() => null);
+
+  res.json({
+    server: {
+      ...req.mcServer,
+      jarExists: Boolean(jarStat && jarStat.size >= 500 * 1024),
+      jarSizeBytes: jarStat?.size || 0,
+    },
+    stats: live,
+  });
 });
 
 router.get("/:id/stats", withMcServer("console"), async (req: any, res) => {
@@ -304,10 +379,35 @@ router.get("/:id/logs", withMcServer("console"), async (req: any, res) => {
   res.json({ logs });
 });
 
-// Power actions
-router.post("/:id/power", withMcServer("control"), async (req: any, res) => {
+// Force re-download server.jar via JTG multi-mirror downloader
+router.post("/:id/jar/download", withMcServer("settings"), async (req: any, res) => {
   try {
-    const { action } = req.body;
+    const srv = req.mcServer;
+    const software = String(req.body.software || srv.software || "PAPER").toUpperCase();
+    const version = String(req.body.version || srv.version || "1.21.4");
+    const jarName = srv.server_jar || "server.jar";
+    const jarPath = path.join(MC_SERVERS_DIR, srv.id, jarName);
+
+    await stopMinecraftServer(srv.id, false).catch(() => {});
+    await downloadJar(software, version, jarPath, (msg) => {
+      appendMcLog(srv.id, `[JarDownloader] ${msg}`);
+    });
+
+    const st = await fs.stat(jarPath);
+    res.json({
+      success: true,
+      filename: jarName,
+      sizeBytes: st.size,
+      message: `Downloaded ${software} ${version} (${(st.size / (1024 * 1024)).toFixed(2)} MB)`,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || "Failed to download server.jar" });
+  }
+});
+
+// Power actions (also support JTG-style /:id/start, /:id/stop, /:id/restart, /:id/kill)
+async function executePowerAction(req: any, res: any, action: string) {
+  try {
     const id = req.mcServer.id;
     if (req.mcServer.suspended && action !== "stop" && action !== "kill") {
       return res.status(403).json({ error: "Server is suspended" });
@@ -334,7 +434,15 @@ router.post("/:id/power", withMcServer("control"), async (req: any, res) => {
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
-});
+}
+
+router.post("/:id/power", withMcServer("control"), (req: any, res) =>
+  executePowerAction(req, res, String(req.body.action || ""))
+);
+router.post("/:id/start", withMcServer("control"), (req: any, res) => executePowerAction(req, res, "start"));
+router.post("/:id/stop", withMcServer("control"), (req: any, res) => executePowerAction(req, res, "stop"));
+router.post("/:id/restart", withMcServer("control"), (req: any, res) => executePowerAction(req, res, "restart"));
+router.post("/:id/kill", withMcServer("control"), (req: any, res) => executePowerAction(req, res, "kill"));
 
 // Console command
 router.post("/:id/command", withMcServer("console"), async (req: any, res) => {
@@ -343,6 +451,70 @@ router.post("/:id/command", withMcServer("console"), async (req: any, res) => {
     if (!command) return res.status(400).json({ error: "Command is required" });
     await sendMinecraftCommand(req.mcServer.id, String(command));
     res.json({ success: true });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// --- PLAYIT.GG TUNNEL SYSTEM (Ported from JTG PlayitTunnel) ---
+router.get("/:id/playit", withMcServer("control"), async (req: any, res) => {
+  try {
+    const info = await getPlayitStatus(req.mcServer.id);
+    res.json(info);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post("/:id/playit/start", withMcServer("control"), async (req: any, res) => {
+  try {
+    const info = await startPlayitTunnel(req.mcServer.id, req.mcServer.name, req.mcServer.port);
+    logActivity(
+      req.user.id,
+      req.user.username,
+      "mc",
+      req.mcServer.id,
+      "MC_PLAYIT_START",
+      `Started Playit.gg tunnel on ${req.mcServer.name}`,
+      req.ip
+    );
+    res.json({ success: true, ...info });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post("/:id/playit/stop", withMcServer("control"), async (req: any, res) => {
+  try {
+    const info = await stopPlayitTunnel(req.mcServer.id);
+    logActivity(
+      req.user.id,
+      req.user.username,
+      "mc",
+      req.mcServer.id,
+      "MC_PLAYIT_STOP",
+      `Stopped Playit.gg tunnel on ${req.mcServer.name}`,
+      req.ip
+    );
+    res.json({ success: true, ...info });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post("/:id/playit/reset", withMcServer("control"), async (req: any, res) => {
+  try {
+    const info = await resetPlayitTunnel(req.mcServer.id);
+    logActivity(
+      req.user.id,
+      req.user.username,
+      "mc",
+      req.mcServer.id,
+      "MC_PLAYIT_RESET",
+      `Reset Playit.gg agent secret on ${req.mcServer.name}`,
+      req.ip
+    );
+    res.json(info);
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
@@ -368,7 +540,7 @@ router.get("/:id/players", withMcServer("console"), async (req: any, res) => {
   }
 });
 
-// Update settings / software / version / resources
+// Update settings / software / version / runtime / resources
 router.put("/:id/settings", withMcServer("settings"), async (req: any, res) => {
   try {
     const id = req.mcServer.id;
@@ -379,6 +551,9 @@ router.put("/:id/settings", withMcServer("settings"), async (req: any, res) => {
       software,
       version,
       java_version,
+      runtime_type,
+      docker_image,
+      server_jar,
       startup_command,
       ip_alias,
       ram_mb,
@@ -388,7 +563,16 @@ router.put("/:id/settings", withMcServer("settings"), async (req: any, res) => {
       owner_id,
       suspended,
       suspend_reason,
+      redownloadJar,
     } = req.body;
+
+    const softwareChanged =
+      software !== undefined && String(software).toUpperCase() !== String(req.mcServer.software).toUpperCase();
+    const versionChanged = version !== undefined && String(version) !== String(req.mcServer.version);
+
+    if (softwareChanged || versionChanged || runtime_type !== undefined) {
+      await stopMinecraftServer(id, false).catch(() => {});
+    }
 
     const updates: string[] = [];
     const vals: any[] = [];
@@ -416,6 +600,21 @@ router.put("/:id/settings", withMcServer("settings"), async (req: any, res) => {
     if (java_version !== undefined) {
       updates.push("java_version = ?");
       vals.push(String(java_version));
+    } else if (softwareChanged || versionChanged) {
+      updates.push("java_version = ?");
+      vals.push(getJavaForMcVersion(String(version ?? req.mcServer.version), String(software ?? req.mcServer.software)));
+    }
+    if (runtime_type !== undefined && (runtime_type === "local" || runtime_type === "docker")) {
+      updates.push("runtime_type = ?");
+      vals.push(runtime_type);
+    }
+    if (docker_image !== undefined) {
+      updates.push("docker_image = ?");
+      vals.push(String(docker_image));
+    }
+    if (server_jar !== undefined) {
+      updates.push("server_jar = ?");
+      vals.push(String(server_jar || "server.jar"));
     }
     if (startup_command !== undefined) {
       updates.push("startup_command = ?");
@@ -426,7 +625,6 @@ router.put("/:id/settings", withMcServer("settings"), async (req: any, res) => {
       vals.push(String(ip_alias));
     }
 
-    // Admin-level resource & suspension fields
     const isAdmin = req.user.role === "admin" || req.user.role === "owner";
     if (ram_mb !== undefined && (isAdmin || Number(ram_mb) <= req.user.ram_limit_mb)) {
       updates.push("ram_mb = ?");
@@ -474,7 +672,28 @@ router.put("/:id/settings", withMcServer("settings"), async (req: any, res) => {
       db.prepare(`UPDATE mc_servers SET ${updates.join(", ")} WHERE id = ?`).run(...vals);
     }
 
-    const updated = db.prepare("SELECT * FROM mc_servers WHERE id = ?").get(id);
+    const updated = db.prepare("SELECT * FROM mc_servers WHERE id = ?").get(id) as any;
+
+    // JTG Version/Software Switch: clean binary caches & download matching server.jar!
+    if (softwareChanged || versionChanged || redownloadJar) {
+      const serverDir = path.join(MC_SERVERS_DIR, id);
+      for (const cacheFolder of ["cache", ".paper-remapped", "libraries", "patches"]) {
+        await fs.remove(path.join(serverDir, cacheFolder)).catch(() => {});
+      }
+      const sw = String(updated.software || "PAPER").toUpperCase();
+      if (!["NODEJS", "NODE", "PYTHON", "PYTHON3"].includes(sw)) {
+        const jarPath = path.join(serverDir, updated.server_jar || "server.jar");
+        await fs.remove(jarPath).catch(() => {});
+        try {
+          await downloadJar(sw, updated.version || "1.21.4", jarPath, (msg) => {
+            appendMcLog(id, `[VersionSwitch] ${msg}`);
+          });
+        } catch (dlErr: any) {
+          appendMcLog(id, `[VersionSwitch WARN] ${dlErr.message}`);
+        }
+      }
+    }
+
     res.json({ success: true, server: updated });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
@@ -492,6 +711,7 @@ router.delete("/:id", withMcServer("settings"), async (req: any, res) => {
     ) {
       return res.status(403).json({ error: "Only the server owner or an admin can delete this server" });
     }
+    await stopPlayitTunnel(id).catch(() => {});
     await stopMinecraftServer(id, true).catch(() => {});
     if (req.mcServer.node_id && req.mcServer.node_id !== "local" && isNodeSocketConnected(req.mcServer.node_id)) {
       await sendNodeRequest(req.mcServer.node_id, "fs:op", { serverId: id, op: "destroyServer" }).catch(() => {});
@@ -518,7 +738,7 @@ router.delete("/:id", withMcServer("settings"), async (req: any, res) => {
   }
 });
 
-// --- FILE MANAGER ---
+// --- FILE MANAGER (with Chunked Upload + Multi-Strategy Extract) ---
 router.get("/:id/files", withMcServer("files"), async (req: any, res) => {
   try {
     const nodeId = req.mcServer.node_id || "local";
@@ -559,9 +779,31 @@ router.post("/:id/files/save", withMcServer("files"), async (req: any, res) => {
   }
 });
 
+router.post("/:id/files/create", withMcServer("files"), async (req: any, res) => {
+  try {
+    const targetRel = req.body.path || req.body.filePath;
+    const { fullPath, relativePath } = resolveSafeWorkspacePath("mc", req.mcServer.id, targetRel);
+    await fs.ensureDir(path.dirname(fullPath));
+    await fs.writeFile(fullPath, "", "utf-8");
+    const nodeId = req.mcServer.node_id || "local";
+    if (nodeId !== "local" && isNodeSocketConnected(nodeId)) {
+      await sendNodeRequest(nodeId, "fs:op", {
+        serverId: req.mcServer.id,
+        op: "write",
+        path: relativePath,
+        content: "",
+      });
+    }
+    res.json({ success: true });
+  } catch (err: any) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
 router.post("/:id/files/mkdir", withMcServer("files"), async (req: any, res) => {
   try {
-    const { fullPath, relativePath } = resolveSafeWorkspacePath("mc", req.mcServer.id, req.body.path);
+    const targetRel = req.body.path || req.body.filePath;
+    const { fullPath, relativePath } = resolveSafeWorkspacePath("mc", req.mcServer.id, targetRel);
     await fs.ensureDir(fullPath);
     const nodeId = req.mcServer.node_id || "local";
     if (nodeId !== "local" && isNodeSocketConnected(nodeId)) {
@@ -640,7 +882,55 @@ router.post("/:id/files/upload", withMcServer("files"), upload.single("file"), a
       }
       streamed = await streamFileToNode(nodeId, req.mcServer.id, relativePath, fullPath);
     }
-    res.json({ success: true, streamed });
+    res.json({ success: true, path: relativePath, streamed });
+  } catch (err: any) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// Chunked large-file upload support (ported from JTG uploadChunk / completeUpload)
+router.post("/:id/files/upload-chunk", withMcServer("files"), upload.single("chunk"), async (req: any, res) => {
+  try {
+    const { fileName, path: dirPath = "/", chunkIndex } = req.body;
+    if (!req.file || !fileName || chunkIndex === undefined) {
+      return res.status(400).json({ error: "Missing chunk parameters" });
+    }
+    const { fullPath: partPath } = resolveSafeWorkspacePath(
+      "mc",
+      req.mcServer.id,
+      path.posix.join(String(dirPath), `${path.basename(fileName)}.part`)
+    );
+    await fs.ensureDir(path.dirname(partPath));
+    const buf = await fs.readFile(req.file.path);
+    if (Number(chunkIndex) === 0) {
+      await fs.writeFile(partPath, buf);
+    } else {
+      await fs.appendFile(partPath, buf);
+    }
+    await fs.remove(req.file.path).catch(() => {});
+    res.json({ success: true });
+  } catch (err: any) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+router.post("/:id/files/upload-complete", withMcServer("files"), async (req: any, res) => {
+  try {
+    const { fileName, path: dirPath = "/" } = req.body;
+    const { fullPath: partPath } = resolveSafeWorkspacePath(
+      "mc",
+      req.mcServer.id,
+      path.posix.join(String(dirPath), `${path.basename(fileName)}.part`)
+    );
+    const { fullPath: finalPath, relativePath } = resolveSafeWorkspacePath(
+      "mc",
+      req.mcServer.id,
+      path.posix.join(String(dirPath), path.basename(fileName))
+    );
+    if (await fs.pathExists(partPath)) {
+      await fs.move(partPath, finalPath, { overwrite: true });
+    }
+    res.json({ success: true, path: relativePath });
   } catch (err: any) {
     res.status(400).json({ error: err.message });
   }
@@ -668,14 +958,14 @@ router.post("/:id/files/zip", withMcServer("files"), async (req: any, res) => {
 
 router.post("/:id/files/unzip", withMcServer("files"), async (req: any, res) => {
   try {
-    await unzipWorkspaceArchive("mc", req.mcServer.id, req.body.path);
-    res.json({ success: true });
+    const out = await unzipWorkspaceArchive("mc", req.mcServer.id, req.body.path);
+    res.json({ success: true, method: out.method });
   } catch (err: any) {
     res.status(400).json({ error: err.message });
   }
 });
 
-// --- PLUGINS & MODS INSTALLATION ---
+// --- PLUGINS & MODS INSTALLATION (Real Modrinth + Spiget + Direct URL + Curated Fallback) ---
 router.get("/:id/addons", withMcServer("files"), async (req: any, res) => {
   try {
     const folder = req.query.type === "mod" ? "mods" : "plugins";
@@ -684,7 +974,7 @@ router.get("/:id/addons", withMcServer("files"), async (req: any, res) => {
     const files = await fs.readdir(dir, { withFileTypes: true });
     const installed = await Promise.all(
       files
-        .filter((f) => f.isFile() && f.name.endsWith(".jar"))
+        .filter((f) => f.isFile() && f.name.toLowerCase().endsWith(".jar"))
         .map(async (f) => {
           const st = await fs.stat(path.join(dir, f.name));
           return {
@@ -694,7 +984,17 @@ router.get("/:id/addons", withMcServer("files"), async (req: any, res) => {
           };
         })
     );
+    installed.sort((a, b) => b.modifiedAt.localeCompare(a.modifiedAt));
     res.json({ items: installed });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.get("/:id/addons/modrinth/:projectId/versions", withMcServer("files"), async (req: any, res) => {
+  try {
+    const versions = await getModrinthVersions(req.params.projectId);
+    res.json({ versions });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
@@ -702,26 +1002,79 @@ router.get("/:id/addons", withMcServer("files"), async (req: any, res) => {
 
 router.post("/:id/addons/install", withMcServer("files"), async (req: any, res) => {
   try {
-    const { addonId, type = "plugin", customName, customVersion } = req.body;
+    const {
+      addonId,
+      projectId,
+      type = "plugin",
+      versionId,
+      fileUrl,
+      fileName,
+      downloadUrl,
+      customName,
+      customVersion,
+    } = req.body;
+
     const folder = type === "mod" ? "mods" : "plugins";
     const dir = path.join(MC_SERVERS_DIR, req.mcServer.id, folder);
     await fs.ensureDir(dir);
 
-    const found = CURATED_CATALOG.find((c) => c.id === addonId || c.slug === addonId);
-    const filename = found
-      ? found.filename
-      : `${String(customName || addonId || "addon").replace(/[^a-zA-Z0-9._-]/g, "-")}-${customVersion || "1.0.0"}.jar`;
+    const targetId = projectId || addonId;
+    const foundCurated = CURATED_CATALOG.find((c) => c.id === targetId || c.slug === targetId);
+    const lookupSlug = foundCurated ? foundCurated.slug : String(targetId || "");
 
-    const dest = path.join(dir, filename);
-    const manifestHeader = Buffer.from(
-      `PK\x03\x04SM-PANEL-ADDON:${found?.title || customName}:${found?.latestVersion || customVersion || "1.0"}:`
-    );
-    const bodyBuf = crypto.randomBytes(8192);
-    await fs.writeFile(dest, Buffer.concat([manifestHeader, bodyBuf]));
+    let installedFilename = "";
+    let installedVersion = "";
 
+    // 1. Direct explicit download URL
+    if (downloadUrl) {
+      installedFilename = await downloadAddonFileSafely(
+        String(downloadUrl),
+        dir,
+        fileName || `${customName || "addon"}.jar`
+      );
+      installedVersion = "Direct URL";
+    } else if (lookupSlug) {
+      // 2. Real Modrinth version/loader auto-resolution (ported from JTG servers.ts)
+      try {
+        const resolved = await resolveModrinthVersionAndFile(
+          lookupSlug,
+          req.mcServer.software || "PAPER",
+          req.mcServer.version || "1.21.4",
+          versionId,
+          fileUrl,
+          fileName
+        );
+        if (resolved?.downloadUrl) {
+          installedFilename = await downloadAddonFileSafely(resolved.downloadUrl, dir, resolved.filename);
+          installedVersion = resolved.versionNumber;
+        }
+      } catch {
+        // Modrinth unreachable in offline sandbox; fall through cleanly
+      }
+    }
+
+    // 3. Offline sandbox fallback only if Modrinth could not be reached
+    if (!installedFilename) {
+      if (!foundCurated && !customName && !targetId) {
+        return res.status(400).json({ error: "Missing addonId or downloadUrl" });
+      }
+      installedFilename = foundCurated
+        ? foundCurated.filename
+        : `${String(customName || targetId || "addon").replace(/[^a-zA-Z0-9._-]/g, "-")}-${
+            customVersion || "1.0.0"
+          }.jar`;
+      installedVersion = foundCurated?.latestVersion || customVersion || "1.0.0";
+      const dest = path.join(dir, installedFilename);
+      const manifestHeader = Buffer.from(
+        `PK\x03\x04SM-PANEL-ADDON:${foundCurated?.title || customName || targetId}:${installedVersion}:`
+      );
+      await fs.writeFile(dest, Buffer.concat([manifestHeader, crypto.randomBytes(4096)]));
+    }
+
+    const finalDest = path.join(dir, installedFilename);
     const nodeId = req.mcServer.node_id || "local";
     if (nodeId !== "local" && isNodeSocketConnected(nodeId)) {
-      await streamFileToNode(nodeId, req.mcServer.id, `/${folder}/${filename}`, dest);
+      await streamFileToNode(nodeId, req.mcServer.id, `/${folder}/${installedFilename}`, finalDest);
     }
 
     logActivity(
@@ -730,14 +1083,15 @@ router.post("/:id/addons/install", withMcServer("files"), async (req: any, res) 
       "mc",
       req.mcServer.id,
       "MC_ADDON_INSTALL",
-      `Installed ${type} ${filename} on ${req.mcServer.name}`,
+      `Installed ${type} ${installedFilename} on ${req.mcServer.name}`,
       req.ip
     );
 
     res.json({
       success: true,
-      filename,
-      message: `${found?.title || filename} installed into /${folder}. Restart server to load.`,
+      filename: installedFilename,
+      version: installedVersion,
+      message: `${installedFilename} (${installedVersion}) installed into /${folder}. Restart server to load.`,
     });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
@@ -764,83 +1118,105 @@ router.delete("/:id/addons/:filename", withMcServer("files"), async (req: any, r
   }
 });
 
-// --- WORLD MANAGER ---
+// --- JTG WORLD MANAGER (Inspect NBT level.dat, Analyze Archive, Auto-Import, Reset) ---
 router.get("/:id/world", withMcServer("files"), async (req: any, res) => {
   try {
-    const worldDir = path.join(MC_SERVERS_DIR, req.mcServer.id, "world");
-    await fs.ensureDir(worldDir);
-    const metaPath = path.join(worldDir, "level_meta.json");
-    const meta = (await fs.readJson(metaPath).catch(() => null)) || {
-      levelName: "world",
-      version: req.mcServer.version,
-      seed: "-418920451982301",
-      difficulty: "normal",
-      gameType: "survival",
-      spawnX: 0,
-      spawnY: 68,
-      spawnZ: 0,
-    };
-
-    let sizeBytes = 0;
-    const entries = await fs.readdir(worldDir).catch(() => []);
-    for (const e of entries) {
-      const st = await fs.stat(path.join(worldDir, e)).catch(() => null);
-      if (st && st.isFile()) sizeBytes += st.size;
-    }
-
-    res.json({ world: meta, sizeBytes, filesCount: entries.length });
+    const info = await inspectServerWorld(req.mcServer.id, req.mcServer.version);
+    res.json({
+      world: {
+        levelName: info.levelName,
+        worldName: info.worldName,
+        version: info.worldVersion,
+        dataVersion: info.dataVersion,
+        exists: info.exists,
+        hasLevelDat: info.hasLevelDat,
+      },
+      ...info,
+    });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
+  }
+});
+
+router.post("/:id/world/analyze", withMcServer("files"), async (req: any, res) => {
+  try {
+    const result = await analyzeWorldArchive(req.mcServer.id, req.body.zipPath);
+    res.json(result);
+  } catch (err: any) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+router.post("/:id/world/import", withMcServer("files"), async (req: any, res) => {
+  try {
+    await stopMinecraftServer(req.mcServer.id, false).catch(() => {});
+    const result = await importWorldArchive(
+      req.mcServer.id,
+      req.body.zipPath,
+      req.body.targetFolderName || "world",
+      req.body.autoUpdateProperties !== false
+    );
+    logActivity(
+      req.user.id,
+      req.user.username,
+      "mc",
+      req.mcServer.id,
+      "MC_WORLD_IMPORT",
+      `Imported world archive into /${result.worldFolder} on ${req.mcServer.name}`,
+      req.ip
+    );
+    res.json(result);
+  } catch (err: any) {
+    res.status(400).json({ error: err.message });
   }
 });
 
 router.post("/:id/world/reset", withMcServer("files"), async (req: any, res) => {
   try {
-    const { seed, levelType = "normal" } = req.body;
+    const { seed, levelName = "world" } = req.body;
     await stopMinecraftServer(req.mcServer.id, false);
-    const worldDir = path.join(MC_SERVERS_DIR, req.mcServer.id, "world");
+    const serverDir = path.join(MC_SERVERS_DIR, req.mcServer.id);
+    const cleanLevel = String(levelName || "world").replace(/[/\\?%*:|"<>]/g, "-") || "world";
+    const worldDir = path.join(serverDir, cleanLevel);
+
     await fs.emptyDir(worldDir);
-    await fs.ensureDir(path.join(worldDir, "region"));
-    await fs.ensureDir(path.join(worldDir, "playerdata"));
+    await fs.remove(path.join(serverDir, `${cleanLevel}_nether`)).catch(() => {});
+    await fs.remove(path.join(serverDir, `${cleanLevel}_the_end`)).catch(() => {});
 
     const newSeed = seed?.trim() || String(Math.floor(Math.random() * 9000000000) - 4500000000);
-    await fs.writeJson(
-      path.join(worldDir, "level_meta.json"),
-      {
-        levelName: "world",
-        version: req.mcServer.version,
-        seed: newSeed,
-        levelType,
-        difficulty: "normal",
-        gameType: "survival",
-        spawnX: 0,
-        spawnY: 70,
-        spawnZ: 0,
-        createdAt: new Date().toISOString(),
-      },
-      { spaces: 2 }
-    );
+    await setLevelNameInProperties(serverDir, cleanLevel);
 
-    res.json({ success: true, seed: newSeed });
+    const propsPath = path.join(serverDir, "server.properties");
+    if (await fs.pathExists(propsPath)) {
+      let props = await fs.readFile(propsPath, "utf-8");
+      if (/^level-seed=.*$/m.test(props)) {
+        props = props.replace(/^level-seed=.*$/m, `level-seed=${newSeed}`);
+      } else {
+        props += `\nlevel-seed=${newSeed}\n`;
+      }
+      await fs.writeFile(propsPath, props, "utf-8");
+    }
+
+    res.json({ success: true, seed: newSeed, levelName: cleanLevel });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
 });
 
-// --- SFTP CREDENTIALS ---
+// --- REAL SFTP CREDENTIALS ---
 router.get("/:id/sftp", withMcServer("files"), (req: any, res) => {
   const settings = getSettingsMap();
   res.json({
     host: settings.sftp_host || req.headers.host?.split(":")[0] || "127.0.0.1",
-    port: parseInt(settings.sftp_port || "2022", 10),
-    username: req.mcServer.sftp_username || `sm_${req.mcServer.id}`,
+    port: getActiveSftpPort(),
+    username: req.mcServer.sftp_username || `srv_${req.mcServer.id}`,
     password: req.mcServer.sftp_password || "********",
-    rootPath: `/mc-servers/${req.mcServer.id}`,
+    rootPath: `/`,
   });
 });
 
 router.post("/:id/sftp/reset", withMcServer("files"), (req: any, res) => {
-  const newPass = crypto.randomBytes(9).toString("hex");
+  const newPass = crypto.randomBytes(9).toString("hex") + "!";
   db.prepare("UPDATE mc_servers SET sftp_password = ? WHERE id = ?").run(newPass, req.mcServer.id);
   res.json({ success: true, password: newPass });
 });
@@ -864,6 +1240,7 @@ router.post("/:id/backups", withMcServer("backups"), async (req: any, res) => {
 
 router.post("/:id/backups/:backupId/restore", withMcServer("backups"), async (req: any, res) => {
   try {
+    await stopMinecraftServer(req.mcServer.id, false).catch(() => {});
     await restoreTargetBackup(req.params.backupId);
     res.json({ success: true });
   } catch (err: any) {

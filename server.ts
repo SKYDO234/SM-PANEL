@@ -24,6 +24,7 @@ import {
 } from "./src/server/services/dockerVmRuntime.js";
 import { panelScheduler } from "./src/server/services/workspaceService.js";
 import { attachDaemonGateway } from "./src/server/services/daemonGateway.js";
+import { initSftpServer } from "./src/server/services/sftpService.js";
 
 import authRoutes from "./src/server/routes/auth.js";
 import minecraftRoutes from "./src/server/routes/minecraft.js";
@@ -49,11 +50,11 @@ async function seedInitialDemoServers() {
         id, name, owner_id, node_id, software, version, java_version, port,
         ram_mb, cpu_limit, disk_gb, runtime_type, container_id, motd, max_players,
         status, sftp_username, sftp_password
-      ) VALUES (?, 'SM-Survival-Network', ?, 'local', 'PAPER', '1.21.4', '21', 25565, 4096, 200, 30, 'local', 'local-mc-survival01', '§6§lSM PANEL §8» §f1.21.4 High-TPS Survival', 50, 'stopped', 'sm_survival01', 'smpanel2026')
+      ) VALUES (?, 'SM-Survival-Network', ?, 'local', 'PAPER', '1.21.4', '21', 25565, 4096, 200, 30, 'local', 'local-mc-survival01', '§6§lSM PANEL §8» §f1.21.4 High-TPS Survival', 50, 'stopped', 'srv_survival01', 'smpanel2026!')
     `).run(mcId, admin.id);
     const srv = db.prepare("SELECT * FROM mc_servers WHERE id = ?").get(mcId);
-    await provisionMinecraftFiles(srv);
-    await startMinecraftServer(mcId);
+    await provisionMinecraftFiles(srv, false);
+    await startMinecraftServer(mcId).catch(() => {});
   }
 
   if (allowDocker && vmCount === 0) {
@@ -128,6 +129,10 @@ panelEvents.on("mc:log", (serverId: string, line: string) => {
 
 panelEvents.on("mc:status", (serverId: string, status: string) => {
   io.to(`mc_${serverId}`).emit("mc:status", { serverId, status });
+});
+
+panelEvents.on("mc:playit", (serverId: string, payload: any) => {
+  io.to(`mc_${serverId}`).emit("mc:playit", { serverId, ...payload });
 });
 
 panelEvents.on("vm:log", (vmId: string, line: string) => {
@@ -233,6 +238,7 @@ app.get("/api/health", (_req, res) => {
 
 app.use("/api/auth", authRoutes);
 app.use("/api/mc", minecraftRoutes);
+app.use("/api/servers", minecraftRoutes);
 app.use("/api/docker", dockerRoutes);
 app.use("/api/system", systemRoutes);
 
@@ -242,6 +248,10 @@ const isProd = process.env.NODE_ENV === "production";
 async function bootstrap() {
   await seedInitialDemoServers();
   panelScheduler.init();
+  const edition = getActiveEdition();
+  if (edition === "minecraft" || edition === "both") {
+    await initSftpServer().catch((e) => console.warn("[SFTP] Startup warning:", e.message));
+  }
 
   if (!isProd) {
     const vite = await createViteServer({
