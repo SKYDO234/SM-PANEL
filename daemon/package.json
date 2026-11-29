@@ -1,0 +1,14 @@
+{
+  "name": "zkdaemon",
+  "version": "1.0.0",
+  "private": true,
+  "description": "SM Panel Standalone Outbound WebSocket Compute Daemon (zero build step)",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js"
+  },
+  "dependencies": {
+    "fs-extra": "^11.3.0",
+    "socket.io-client": "^4.8.1"
+  }
+}
