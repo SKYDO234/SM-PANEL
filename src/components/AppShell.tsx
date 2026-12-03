@@ -23,6 +23,8 @@ import {
   Sparkles,
   CheckCheck,
   Trash2,
+  Egg,
+  Globe,
 } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
 import { api } from "../lib/api";
@@ -259,6 +261,21 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
                   <span className="flex items-center gap-2.5">
                     <Server className="w-4 h-4" />
                     Cluster Nodes
+                  </span>
+                </NavLink>
+                <NavLink to="/admin/nests" className={navLinkClass}>
+                  <span className="flex items-center gap-2.5">
+                    <Egg className="w-4 h-4" />
+                    Nests & Eggs
+                  </span>
+                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-orange-500/15 text-orange-300 border border-orange-500/25">
+                    Ptero
+                  </span>
+                </NavLink>
+                <NavLink to="/admin/locations" className={navLinkClass}>
+                  <span className="flex items-center gap-2.5">
+                    <Globe className="w-4 h-4" />
+                    Locations & Ports
                   </span>
                 </NavLink>
                 <NavLink to="/admin/users" className={navLinkClass}>
