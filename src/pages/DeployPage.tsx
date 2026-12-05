@@ -43,6 +43,9 @@ export default function DeployPage() {
 
   const [nodes, setNodes] = useState<any[]>([]);
   const [images, setImages] = useState<any[]>([]);
+  const [nests, setNests] = useState<any[]>([]);
+  const [selectedNestId, setSelectedNestId] = useState("nest-minecraft");
+  const [selectedEggId, setSelectedEggId] = useState("egg-paper");
   const [versions, setVersions] = useState<string[]>([]);
   const [users, setUsers] = useState<any[]>([]);
   const [creating, setCreating] = useState(false);
@@ -82,6 +85,14 @@ export default function DeployPage() {
 
   useEffect(() => {
     api.get("/system/nodes").then((r) => setNodes(r.data.nodes || [])).catch(() => {});
+    api.get("/ptero/catalog").then((r) => {
+      const nList = r.data.nests || [];
+      setNests(nList);
+      if (nList[0]) {
+        setSelectedNestId(nList[0].id);
+        if (nList[0].eggs?.[0]) setSelectedEggId(nList[0].eggs[0].id);
+      }
+    }).catch(() => {});
     api.get("/docker/images").then((r) => {
       const list = r.data.images || [];
       setImages(list);
@@ -139,6 +150,8 @@ export default function DeployPage() {
         const res = await api.post("/mc", {
           name: mcName,
           software: mcSoftware,
+          egg_id: selectedEggId || undefined,
+          nest_id: selectedNestId || undefined,
           version: mcVersion,
           java_version: mcJavaVersion || undefined,
           runtime_type: mcRuntimeType,
@@ -329,6 +342,57 @@ export default function DeployPage() {
                 />
               </div>
             </div>
+
+            {nests.length > 0 && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 p-4 rounded-2xl bg-orange-500/[0.04] border border-orange-500/20">
+                <div>
+                  <label className="block text-xs font-semibold text-orange-300 mb-1.5">
+                    Pterodactyl Service Nest
+                  </label>
+                  <select
+                    value={selectedNestId}
+                    onChange={(e) => {
+                      const nid = e.target.value;
+                      setSelectedNestId(nid);
+                      const found = nests.find((n) => n.id === nid);
+                      if (found?.eggs?.[0]) {
+                        setSelectedEggId(found.eggs[0].id);
+                        setMcSoftware(found.eggs[0].software_code || "PAPER");
+                      }
+                    }}
+                    className="w-full sm-input text-xs"
+                  >
+                    {nests.map((n) => (
+                      <option key={n.id} value={n.id}>
+                        {n.name} ({n.eggs?.length || 0} Eggs)
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-orange-300 mb-1.5">
+                    Service Egg Template
+                  </label>
+                  <select
+                    value={selectedEggId}
+                    onChange={(e) => {
+                      const eid = e.target.value;
+                      setSelectedEggId(eid);
+                      const activeN = nests.find((n) => n.id === selectedNestId);
+                      const eg = activeN?.eggs?.find((x: any) => x.id === eid);
+                      if (eg?.software_code) setMcSoftware(eg.software_code);
+                    }}
+                    className="w-full sm-input text-xs"
+                  >
+                    {(nests.find((n) => n.id === selectedNestId)?.eggs || []).map((eg: any) => (
+                      <option key={eg.id} value={eg.id}>
+                        {eg.name} — {eg.software_code}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+            )}
 
             <div>
               <label className="block text-xs font-semibold text-zinc-300 mb-2">Server Software</label>

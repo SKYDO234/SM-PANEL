@@ -216,6 +216,9 @@ router.post("/", async (req, res) => {
       startup_command = "",
       server_jar = "server.jar",
       ip_alias = "",
+      egg_id = "",
+      nest_id = "",
+      env_vars = {},
       autoStart = true,
     } = req.body;
 
@@ -266,18 +269,27 @@ router.post("/", async (req, res) => {
     const sftpPass = crypto.randomBytes(8).toString("hex") + "!";
     const effectiveRuntime = runtime_type === "docker" ? "docker" : "local";
 
+    const resolvedEgg = egg_id
+      ? (db.prepare("SELECT * FROM eggs WHERE id = ?").get(String(egg_id)) as any)
+      : (db.prepare("SELECT * FROM eggs WHERE software_code = ? LIMIT 1").get(String(software).toUpperCase()) as any);
+    const finalEggId = resolvedEgg?.id || "egg-paper";
+    const finalNestId = nest_id || resolvedEgg?.nest_id || "nest-minecraft";
+    const finalSoftware = resolvedEgg?.software_code || String(software).toUpperCase();
+    const finalStartup = String(startup_command || resolvedEgg?.startup_command || "");
+
     db.prepare(`
       INSERT INTO mc_servers (
         id, name, owner_id, node_id, software, version, java_version, port, ip_alias,
         ram_mb, cpu_limit, disk_gb, runtime_type, container_id, docker_image, startup_command,
-        server_jar, motd, max_players, status, sftp_username, sftp_password
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'stopped', ?, ?)
+        server_jar, motd, max_players, status, sftp_username, sftp_password,
+        egg_id, nest_id, env_vars
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'stopped', ?, ?, ?, ?, ?)
     `).run(
       id,
       String(name).trim(),
       targetOwner,
       node_id,
-      String(software).toUpperCase(),
+      finalSoftware,
       String(version),
       String(resolvedJava),
       allocatedPort,
@@ -288,12 +300,15 @@ router.post("/", async (req, res) => {
       effectiveRuntime,
       `${effectiveRuntime}-${id}`,
       String(docker_image || ""),
-      String(startup_command || ""),
+      finalStartup,
       String(server_jar || "server.jar"),
       String(motd),
       Number(max_players) || 20,
       sftpUser,
-      sftpPass
+      sftpPass,
+      finalEggId,
+      finalNestId,
+      typeof env_vars === "string" ? env_vars : JSON.stringify(env_vars || {})
     );
 
     const created = db.prepare("SELECT * FROM mc_servers WHERE id = ?").get(id) as any;

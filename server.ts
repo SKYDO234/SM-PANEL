@@ -30,6 +30,10 @@ import authRoutes from "./src/server/routes/auth.js";
 import minecraftRoutes from "./src/server/routes/minecraft.js";
 import dockerRoutes from "./src/server/routes/docker.js";
 import systemRoutes from "./src/server/routes/system.js";
+import {
+  pterodactylRouter,
+  pterodactylApplicationApiRouter,
+} from "./src/server/routes/pterodactyl.js";
 
 initDatabase();
 
@@ -241,6 +245,8 @@ app.use("/api/mc", minecraftRoutes);
 app.use("/api/servers", minecraftRoutes);
 app.use("/api/docker", dockerRoutes);
 app.use("/api/system", systemRoutes);
+app.use("/api/ptero", pterodactylRouter);
+app.use("/api/application", pterodactylApplicationApiRouter);
 
 const PORT = parseInt(process.env.PORT || "3000", 10);
 const isProd = process.env.NODE_ENV === "production";

@@ -18,6 +18,8 @@ import AccountPage from "./pages/AccountPage";
 
 import AdminOverviewPage from "./pages/admin/AdminOverviewPage";
 import AdminNodesPage from "./pages/admin/AdminNodesPage";
+import AdminNestsPage from "./pages/admin/AdminNestsPage";
+import AdminLocationsPage from "./pages/admin/AdminLocationsPage";
 import AdminUsersPage from "./pages/admin/AdminUsersPage";
 import AdminSettingsPage from "./pages/admin/AdminSettingsPage";
 
@@ -61,6 +63,8 @@ export default function App() {
 
           <Route path="/admin" element={<Protected adminOnly><AdminOverviewPage /></Protected>} />
           <Route path="/admin/nodes" element={<Protected adminOnly><AdminNodesPage /></Protected>} />
+          <Route path="/admin/nests" element={<Protected adminOnly><AdminNestsPage /></Protected>} />
+          <Route path="/admin/locations" element={<Protected adminOnly><AdminLocationsPage /></Protected>} />
           <Route path="/admin/users" element={<Protected adminOnly><AdminUsersPage /></Protected>} />
           <Route path="/admin/settings" element={<Protected adminOnly><AdminSettingsPage /></Protected>} />
 

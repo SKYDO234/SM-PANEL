@@ -264,9 +264,124 @@ export function initDatabase() {
       FOREIGN KEY (ticket_id) REFERENCES tickets(id) ON DELETE CASCADE,
       FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
     );
+
+    -- Pterodactyl Locations (Datacenter / Geographical Zones)
+    CREATE TABLE IF NOT EXISTS locations (
+      id TEXT PRIMARY KEY,
+      short_code TEXT UNIQUE NOT NULL,
+      long_name TEXT NOT NULL,
+      country TEXT DEFAULT '',
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP
+    );
+
+    -- Pterodactyl Nests & Eggs (Service Templates, Startup Commands, Variables, Install Scripts)
+    CREATE TABLE IF NOT EXISTS nests (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      author TEXT DEFAULT 'support@pterodactyl.io',
+      description TEXT DEFAULT '',
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE TABLE IF NOT EXISTS eggs (
+      id TEXT PRIMARY KEY,
+      nest_id TEXT NOT NULL,
+      name TEXT NOT NULL,
+      author TEXT DEFAULT 'support@pterodactyl.io',
+      description TEXT DEFAULT '',
+      docker_images TEXT DEFAULT '{}',
+      startup_command TEXT NOT NULL,
+      config_stop TEXT DEFAULT 'stop',
+      script_install TEXT DEFAULT '#!/bin/bash\necho "Provisioning server..."',
+      script_container TEXT DEFAULT 'alpine:3.20',
+      software_code TEXT DEFAULT 'PAPER',
+      variables_json TEXT DEFAULT '[]',
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY (nest_id) REFERENCES nests(id) ON DELETE CASCADE
+    );
+
+    -- Pterodactyl Network Port Allocations (IP + Port + Alias + Primary + Notes)
+    CREATE TABLE IF NOT EXISTS allocations (
+      id TEXT PRIMARY KEY,
+      node_id TEXT DEFAULT 'local',
+      ip TEXT DEFAULT '0.0.0.0',
+      ip_alias TEXT DEFAULT '',
+      port INTEGER NOT NULL,
+      assigned_type TEXT DEFAULT '',
+      assigned_id TEXT DEFAULT '',
+      is_primary INTEGER DEFAULT 0,
+      notes TEXT DEFAULT '',
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP
+    );
+
+    -- Pterodactyl Per-Server Databases (MySQL/MariaDB/SQLite Provisioning & Credentials)
+    CREATE TABLE IF NOT EXISTS database_hosts (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      host TEXT NOT NULL,
+      port INTEGER DEFAULT 3306,
+      username TEXT DEFAULT 'root',
+      password TEXT DEFAULT '',
+      max_databases INTEGER DEFAULT 100,
+      node_id TEXT DEFAULT 'local',
+      engine TEXT DEFAULT 'sqlite-mysql-compat',
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE TABLE IF NOT EXISTS server_databases (
+      id TEXT PRIMARY KEY,
+      target_type TEXT NOT NULL,
+      target_id TEXT NOT NULL,
+      db_host_id TEXT NOT NULL,
+      database_name TEXT NOT NULL,
+      username TEXT NOT NULL,
+      password TEXT NOT NULL,
+      remote_host TEXT DEFAULT '%',
+      max_connections INTEGER DEFAULT 0,
+      db_file_path TEXT DEFAULT '',
+      size_bytes INTEGER DEFAULT 0,
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY (db_host_id) REFERENCES database_hosts(id) ON DELETE CASCADE
+    );
+
+    -- Pterodactyl Shared Mounts (Bind Host Read-Only / Read-Write Directories to Servers)
+    CREATE TABLE IF NOT EXISTS mounts (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      description TEXT DEFAULT '',
+      source_path TEXT NOT NULL,
+      target_path TEXT NOT NULL,
+      read_only INTEGER DEFAULT 0,
+      user_mountable INTEGER DEFAULT 1,
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE TABLE IF NOT EXISTS server_mounts (
+      id TEXT PRIMARY KEY,
+      mount_id TEXT NOT NULL,
+      target_type TEXT NOT NULL,
+      target_id TEXT NOT NULL,
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY (mount_id) REFERENCES mounts(id) ON DELETE CASCADE
+    );
+
+    -- Pterodactyl Outbound Webhooks (Discord / Slack / Generic HTTP Notifications)
+    CREATE TABLE IF NOT EXISTS server_webhooks (
+      id TEXT PRIMARY KEY,
+      target_type TEXT NOT NULL,
+      target_id TEXT NOT NULL,
+      name TEXT NOT NULL,
+      url TEXT NOT NULL,
+      provider TEXT DEFAULT 'discord',
+      events TEXT DEFAULT '["server.start","server.stop","backup.complete","server.reinstall"]',
+      is_active INTEGER DEFAULT 1,
+      last_status TEXT DEFAULT '',
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP
+    );
   `);
 
   migrateNodesSchema();
+  seedPterodactylDefaults();
   seedDefaults();
 }
 
@@ -285,6 +400,338 @@ function migrateNodesSchema() {
   addCol("description", "TEXT DEFAULT ''");
   addCol("daemon_version", "TEXT DEFAULT ''");
   addCol("host_info", "TEXT DEFAULT '{}'");
+  addCol("location_id", "TEXT DEFAULT 'loc-primary'");
+
+  const mcCols = db.prepare("PRAGMA table_info(mc_servers)").all() as Array<{ name: string }>;
+  const existingMc = new Set(mcCols.map((c) => c.name));
+  const addMcCol = (name: string, def: string) => {
+    if (!existingMc.has(name)) {
+      db.exec(`ALTER TABLE mc_servers ADD COLUMN ${name} ${def};`);
+    }
+  };
+  addMcCol("egg_id", "TEXT DEFAULT 'egg-paper'");
+  addMcCol("nest_id", "TEXT DEFAULT 'nest-minecraft'");
+  addMcCol("env_vars", "TEXT DEFAULT '{}'");
+  addMcCol("description", "TEXT DEFAULT ''");
+  addMcCol("database_limit", "INTEGER DEFAULT 5");
+  addMcCol("allocation_limit", "INTEGER DEFAULT 5");
+  addMcCol("backup_limit", "INTEGER DEFAULT 10");
+  addMcCol("oom_disabled", "INTEGER DEFAULT 0");
+}
+
+function seedPterodactylDefaults() {
+  // 1. Seed Locations
+  const locCount = (db.prepare("SELECT COUNT(*) as c FROM locations").get() as any)?.c || 0;
+  if (locCount === 0) {
+    const insLoc = db.prepare(
+      "INSERT INTO locations (id, short_code, long_name, country) VALUES (?, ?, ?, ?)"
+    );
+    insLoc.run("loc-primary", "us.nyc.1", "Primary Cloud Datacenter — New York", "US");
+    insLoc.run("loc-eu", "eu.fra.1", "Europe Central — Frankfurt", "DE");
+    insLoc.run("loc-asia", "ap.sin.1", "Asia Pacific — Singapore", "SG");
+  }
+
+  // 2. Seed Database Host
+  const dbHostCount = (db.prepare("SELECT COUNT(*) as c FROM database_hosts").get() as any)?.c || 0;
+  if (dbHostCount === 0) {
+    db.prepare(`
+      INSERT INTO database_hosts (id, name, host, port, username, password, max_databases, node_id, engine)
+      VALUES ('dbhost-local', 'Local Panel SQL Cluster', '127.0.0.1', 3306, 'smpanel_root', 'managed', 250, 'local', 'sqlite-mysql-compat')
+    `).run();
+  }
+
+  // 3. Seed Shared Mount
+  const mountCount = (db.prepare("SELECT COUNT(*) as c FROM mounts").get() as any)?.c || 0;
+  if (mountCount === 0) {
+    const sharedDir = path.join(DATA_DIR, "shared-assets");
+    fs.ensureDirSync(sharedDir);
+    db.prepare(`
+      INSERT INTO mounts (id, name, description, source_path, target_path, read_only, user_mountable)
+      VALUES ('mnt-shared-packs', 'Global Shared ResourcePacks & Schematics', 'Read-only sharedschematics & resourcepacks mounted across servers', ?, '/mnt/shared', 1, 1)
+    `).run(sharedDir);
+  }
+
+  // 4. Seed Default Port Allocations Pool (25565..25585)
+  const allocCount = (db.prepare("SELECT COUNT(*) as c FROM allocations").get() as any)?.c || 0;
+  if (allocCount === 0) {
+    const insAlloc = db.prepare(`
+      INSERT INTO allocations (id, node_id, ip, ip_alias, port, assigned_type, assigned_id, is_primary, notes)
+      VALUES (?, 'local', '0.0.0.0', '', ?, '', '', 0, ?)
+    `);
+    for (let p = 25565; p <= 25585; p++) {
+      insAlloc.run(`alloc-${p}`, p, p === 25565 ? "Default Primary Minecraft Port" : "Cluster Port Pool");
+    }
+  }
+
+  // 5. Seed Pterodactyl Nests & Eggs
+  const nestCount = (db.prepare("SELECT COUNT(*) as c FROM nests").get() as any)?.c || 0;
+  if (nestCount === 0) {
+    const insNest = db.prepare("INSERT INTO nests (id, name, author, description) VALUES (?, ?, ?, ?)");
+    insNest.run(
+      "nest-minecraft",
+      "Minecraft Servers",
+      "support@pterodactyl.io",
+      "Java Edition, PaperMC, Purpur, Fabric, Vanilla & Modded Minecraft Servers"
+    );
+    insNest.run(
+      "nest-proxies",
+      "Minecraft Proxies",
+      "support@pterodactyl.io",
+      "Velocity, BungeeCord, and Waterfall reverse proxy networks"
+    );
+    insNest.run(
+      "nest-bots",
+      "Generic Bots & Languages",
+      "support@pterodactyl.io",
+      "Node.js, Python 3, Discord Bots, APIs & Custom Scripting Eggs"
+    );
+
+    const insEgg = db.prepare(`
+      INSERT INTO eggs (
+        id, nest_id, name, author, description, docker_images, startup_command,
+        config_stop, script_install, software_code, variables_json
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+
+    insEgg.run(
+      "egg-paper",
+      "nest-minecraft",
+      "Paper",
+      "support@pterodactyl.io",
+      "High performance Spigot fork that aims to fix gameplay and mechanics inconsistencies.",
+      JSON.stringify({
+        "Java 21": "ghcr.io/pterodactyl/yolks:java_21",
+        "Java 17": "ghcr.io/pterodactyl/yolks:java_17",
+        "Java 11": "ghcr.io/pterodactyl/yolks:java_11",
+        "Java 8": "ghcr.io/pterodactyl/yolks:java_8",
+      }),
+      "java -Xms128M -Xmx{{SERVER_MEMORY}}M -Dterminal.jline=false -Dterminal.ansi=true -jar {{SERVER_JARFILE}} nogui",
+      "stop",
+      "#!/bin/bash\n# PaperMC Official Egg Install Script\ncurl -sSL https://api.papermc.io/v2/projects/paper",
+      "PAPER",
+      JSON.stringify([
+        {
+          name: "Minecraft Version",
+          description: "The version of Minecraft to download (e.g. 1.21.4 or latest).",
+          env_variable: "MINECRAFT_VERSION",
+          default_value: "1.21.4",
+          user_viewable: true,
+          user_editable: true,
+          rules: "required|string|max:20",
+        },
+        {
+          name: "Server Jar File",
+          description: "The name of the server jarfile to run the server with.",
+          env_variable: "SERVER_JARFILE",
+          default_value: "server.jar",
+          user_viewable: true,
+          user_editable: true,
+          rules: "required|regex:/^([\\w\\d._-]+)(\\.jar)$/",
+        },
+        {
+          name: "Build Number",
+          description: "The build number for the Paper release (leave as latest for newest).",
+          env_variable: "BUILD_NUMBER",
+          default_value: "latest",
+          user_viewable: true,
+          user_editable: true,
+          rules: "required|string|max:12",
+        },
+        {
+          name: "Aikar's JVM Flags",
+          description: "Enable optimized G1GC flags for low-latency chunk loading.",
+          env_variable: "USE_AIKAR_FLAGS",
+          default_value: "true",
+          user_viewable: true,
+          user_editable: true,
+          rules: "required|boolean",
+        },
+      ])
+    );
+
+    insEgg.run(
+      "egg-purpur",
+      "nest-minecraft",
+      "Purpur",
+      "support@pterodactyl.io",
+      "Drop-in replacement for Paper servers designed for configurability and new fun gameplay features.",
+      JSON.stringify({
+        "Java 21": "ghcr.io/pterodactyl/yolks:java_21",
+        "Java 17": "ghcr.io/pterodactyl/yolks:java_17",
+      }),
+      "java -Xms128M -Xmx{{SERVER_MEMORY}}M -XX:+UseG1GC -jar {{SERVER_JARFILE}} nogui",
+      "stop",
+      "#!/bin/bash\ncurl -o server.jar https://api.purpurmc.org/v2/purpur/${MINECRAFT_VERSION}/latest/download",
+      "PURPUR",
+      JSON.stringify([
+        {
+          name: "Minecraft Version",
+          description: "The version of Purpur to download.",
+          env_variable: "MINECRAFT_VERSION",
+          default_value: "1.21.4",
+          user_viewable: true,
+          user_editable: true,
+          rules: "required|string",
+        },
+        {
+          name: "Server Jar File",
+          description: "Executable server jar filename.",
+          env_variable: "SERVER_JARFILE",
+          default_value: "server.jar",
+          user_viewable: true,
+          user_editable: true,
+          rules: "required|string",
+        },
+      ])
+    );
+
+    insEgg.run(
+      "egg-fabric",
+      "nest-minecraft",
+      "Fabric Modded",
+      "support@pterodactyl.io",
+      "Lightweight experimental modding toolchain for Minecraft.",
+      JSON.stringify({
+        "Java 21": "ghcr.io/pterodactyl/yolks:java_21",
+        "Java 17": "ghcr.io/pterodactyl/yolks:java_17",
+      }),
+      "java -Xms128M -Xmx{{SERVER_MEMORY}}M -jar {{SERVER_JARFILE}} nogui",
+      "stop",
+      "#!/bin/bash\n# Fabric Meta v2 Server Launcher",
+      "FABRIC",
+      JSON.stringify([
+        {
+          name: "Minecraft Version",
+          description: "Target game version for Fabric Loader.",
+          env_variable: "MC_VERSION",
+          default_value: "1.21.4",
+          user_viewable: true,
+          user_editable: true,
+          rules: "required|string",
+        },
+        {
+          name: "Fabric Loader Version",
+          description: "Fabric loader version or 'latest'.",
+          env_variable: "FABRIC_VERSION",
+          default_value: "latest",
+          user_viewable: true,
+          user_editable: true,
+          rules: "required|string",
+        },
+      ])
+    );
+
+    insEgg.run(
+      "egg-vanilla",
+      "nest-minecraft",
+      "Vanilla Minecraft",
+      "support@pterodactyl.io",
+      "Official Mojang unmodified Minecraft Java Edition server.",
+      JSON.stringify({ "Java 21": "ghcr.io/pterodactyl/yolks:java_21" }),
+      "java -Xms128M -Xmx{{SERVER_MEMORY}}M -jar {{SERVER_JARFILE}} nogui",
+      "stop",
+      "#!/bin/bash\n# Mojang Piston Meta Downloader",
+      "VANILLA",
+      JSON.stringify([
+        {
+          name: "Vanilla Version",
+          description: "Release or snapshot version (e.g. 1.21.4).",
+          env_variable: "VANILLA_VERSION",
+          default_value: "1.21.4",
+          user_viewable: true,
+          user_editable: true,
+          rules: "required|string",
+        },
+      ])
+    );
+
+    insEgg.run(
+      "egg-velocity",
+      "nest-proxies",
+      "Velocity Proxy",
+      "support@pterodactyl.io",
+      "Next-generation ultra-fast Minecraft proxy built by the PaperMC team.",
+      JSON.stringify({ "Java 21": "ghcr.io/pterodactyl/yolks:java_21" }),
+      "java -Xms128M -Xmx{{SERVER_MEMORY}}M -XX:+UseG1GC -XX:G1HeapRegionSize=4M -jar {{SERVER_JARFILE}}",
+      "end",
+      "#!/bin/bash\n# Velocity PaperMC API v2",
+      "VELOCITY",
+      JSON.stringify([
+        {
+          name: "Velocity Version",
+          description: "Velocity version series (e.g. 3.4.0-SNAPSHOT or latest).",
+          env_variable: "VELOCITY_VERSION",
+          default_value: "latest",
+          user_viewable: true,
+          user_editable: true,
+          rules: "required|string",
+        },
+      ])
+    );
+
+    insEgg.run(
+      "egg-nodejs",
+      "nest-bots",
+      "Node.js Generic / Discord Bot",
+      "parker@pterodactyl.io",
+      "Run any Node.js Discord.js bot, Express API, or microservice with automatic npm install.",
+      JSON.stringify({
+        "Node.js 22": "ghcr.io/parkervcp/yolks:nodejs_22",
+        "Node.js 20": "ghcr.io/parkervcp/yolks:nodejs_20",
+      }),
+      "node {{MAIN_FILE}}",
+      "^C",
+      "#!/bin/bash\nif [ -f package.json ]; then npm install --production; fi",
+      "NODEJS",
+      JSON.stringify([
+        {
+          name: "App Entry File",
+          description: "The file that starts the Node.js application.",
+          env_variable: "MAIN_FILE",
+          default_value: "index.js",
+          user_viewable: true,
+          user_editable: true,
+          rules: "required|string",
+        },
+        {
+          name: "Additional Node Packages",
+          description: "Space-separated npm packages to install on boot.",
+          env_variable: "NODE_PACKAGES",
+          default_value: "",
+          user_viewable: true,
+          user_editable: true,
+          rules: "nullable|string",
+        },
+      ])
+    );
+
+    insEgg.run(
+      "egg-python",
+      "nest-bots",
+      "Python 3 Generic / Bot",
+      "parker@pterodactyl.io",
+      "Generic Python 3 runtime with requirements.txt auto-install for Discord.py, AI scripts, or web workers.",
+      JSON.stringify({
+        "Python 3.12": "ghcr.io/parkervcp/yolks:python_3.12",
+        "Python 3.11": "ghcr.io/parkervcp/yolks:python_3.11",
+      }),
+      "python3 -u {{PY_FILE}}",
+      "^C",
+      "#!/bin/bash\nif [ -f requirements.txt ]; then pip install -r requirements.txt; fi",
+      "PYTHON",
+      JSON.stringify([
+        {
+          name: "Python Script File",
+          description: "The main Python file to execute.",
+          env_variable: "PY_FILE",
+          default_value: "main.py",
+          user_viewable: true,
+          user_editable: true,
+          rules: "required|string",
+        },
+      ])
+    );
+  }
 }
 
 function seedDefaults() {

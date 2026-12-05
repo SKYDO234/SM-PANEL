@@ -22,6 +22,8 @@ import {
   Plus,
   Trash2,
   RefreshCw,
+  Database,
+  Webhook,
 } from "lucide-react";
 import { AreaChart, Area, ResponsiveContainer, Tooltip, XAxis } from "recharts";
 import { api, formatBytes, formatUptime } from "../lib/api";
@@ -31,6 +33,8 @@ import WorkspaceFileManager from "../components/shared/WorkspaceFileManager";
 import WorkspaceBackups from "../components/shared/WorkspaceBackups";
 import WorkspaceSchedules from "../components/shared/WorkspaceSchedules";
 import WorkspaceSubusers from "../components/shared/WorkspaceSubusers";
+import WorkspaceDatabases from "../components/shared/WorkspaceDatabases";
+import WorkspaceMountsAndWebhooks from "../components/shared/WorkspaceMountsAndWebhooks";
 
 type VmTab =
   | "webssh"
@@ -38,10 +42,12 @@ type VmTab =
   | "analytics"
   | "network"
   | "files"
+  | "databases"
   | "backups"
   | "schedules"
   | "startup"
   | "subusers"
+  | "webhooks"
   | "settings"
   | "activity";
 
@@ -247,10 +253,12 @@ export default function DockerDetailPage() {
     { id: "analytics", label: "Analytics", icon: <BarChart3 className="w-3.5 h-3.5" /> },
     { id: "network", label: "Network & Ports", icon: <Network className="w-3.5 h-3.5" /> },
     { id: "files", label: "File Manager", icon: <Folder className="w-3.5 h-3.5" /> },
+    { id: "databases", label: "Databases", icon: <Database className="w-3.5 h-3.5" /> },
     { id: "backups", label: "Backups", icon: <Archive className="w-3.5 h-3.5" /> },
     { id: "schedules", label: "Schedules", icon: <CalendarClock className="w-3.5 h-3.5" /> },
     { id: "startup", label: "Startup & Env", icon: <Sliders className="w-3.5 h-3.5" /> },
-    { id: "subusers", label: "Sub-Users", icon: <UserPlus className="w-3.5 h-3.5" /> },
+    { id: "subusers", label: "Users", icon: <UserPlus className="w-3.5 h-3.5" /> },
+    { id: "webhooks", label: "Mounts & Webhooks", icon: <Webhook className="w-3.5 h-3.5" /> },
     { id: "settings", label: "Settings & Rebuild", icon: <Settings className="w-3.5 h-3.5" /> },
     { id: "activity", label: "Audit Activity", icon: <Clock className="w-3.5 h-3.5" /> },
   ];
@@ -701,6 +709,12 @@ export default function DockerDetailPage() {
             </div>
           )}
         </div>
+      )}
+
+      {tab === "databases" && id && <WorkspaceDatabases targetType="vm" targetId={id} />}
+
+      {tab === "webhooks" && id && (
+        <WorkspaceMountsAndWebhooks targetType="vm" targetId={id} serverRecord={vm} />
       )}
 
       {tab === "activity" && (

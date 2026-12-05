@@ -33,6 +33,9 @@ import {
   Upload,
   CheckCircle2,
   AlertCircle,
+  Database,
+  Cpu,
+  Webhook,
 } from "lucide-react";
 import { api, formatBytes, formatUptime } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
@@ -41,10 +44,17 @@ import WorkspaceFileManager from "../components/shared/WorkspaceFileManager";
 import WorkspaceBackups from "../components/shared/WorkspaceBackups";
 import WorkspaceSchedules from "../components/shared/WorkspaceSchedules";
 import WorkspaceSubusers from "../components/shared/WorkspaceSubusers";
+import WorkspaceDatabases from "../components/shared/WorkspaceDatabases";
+import WorkspaceAllocations from "../components/shared/WorkspaceAllocations";
+import WorkspaceStartupPtero from "../components/shared/WorkspaceStartupPtero";
+import WorkspaceMountsAndWebhooks from "../components/shared/WorkspaceMountsAndWebhooks";
 
 type McTab =
   | "console"
   | "files"
+  | "databases"
+  | "allocations"
+  | "startup"
   | "playit"
   | "plugins"
   | "mods"
@@ -54,6 +64,7 @@ type McTab =
   | "backups"
   | "schedules"
   | "subusers"
+  | "webhooks"
   | "sftp"
   | "settings";
 
@@ -544,8 +555,11 @@ export default function MinecraftDetailPage() {
 
   const tabs: Array<{ id: McTab; label: string; icon: React.ReactNode }> = [
     { id: "console", label: "Console", icon: <Terminal className="w-3.5 h-3.5" /> },
-    { id: "playit", label: "Playit Tunnel", icon: <Radio className="w-3.5 h-3.5" /> },
     { id: "files", label: "File Manager", icon: <Folder className="w-3.5 h-3.5" /> },
+    { id: "databases", label: "Databases", icon: <Database className="w-3.5 h-3.5" /> },
+    { id: "allocations", label: "Network", icon: <Network className="w-3.5 h-3.5" /> },
+    { id: "startup", label: "Startup", icon: <Cpu className="w-3.5 h-3.5" /> },
+    { id: "playit", label: "Playit Tunnel", icon: <Radio className="w-3.5 h-3.5" /> },
     { id: "plugins", label: "Plugins", icon: <Puzzle className="w-3.5 h-3.5" /> },
     { id: "mods", label: "Mods", icon: <Boxes className="w-3.5 h-3.5" /> },
     { id: "properties", label: "Properties", icon: <Sliders className="w-3.5 h-3.5" /> },
@@ -553,8 +567,9 @@ export default function MinecraftDetailPage() {
     { id: "worlds", label: "Worlds", icon: <Globe className="w-3.5 h-3.5" /> },
     { id: "backups", label: "Backups", icon: <Archive className="w-3.5 h-3.5" /> },
     { id: "schedules", label: "Schedules", icon: <CalendarClock className="w-3.5 h-3.5" /> },
-    { id: "subusers", label: "Sub-Users", icon: <UserPlus className="w-3.5 h-3.5" /> },
-    { id: "sftp", label: "SFTP", icon: <Network className="w-3.5 h-3.5" /> },
+    { id: "subusers", label: "Users", icon: <UserPlus className="w-3.5 h-3.5" /> },
+    { id: "webhooks", label: "Splitter & Mounts", icon: <Webhook className="w-3.5 h-3.5" /> },
+    { id: "sftp", label: "SFTP", icon: <Shield className="w-3.5 h-3.5" /> },
     { id: "settings", label: "Settings", icon: <Settings className="w-3.5 h-3.5" /> },
   ];
 
@@ -1331,6 +1346,25 @@ export default function MinecraftDetailPage() {
             Rotate SFTP Password
           </button>
         </div>
+      )}
+
+      {tab === "databases" && id && <WorkspaceDatabases targetType="mc" targetId={id} />}
+
+      {tab === "allocations" && id && (
+        <WorkspaceAllocations targetType="mc" targetId={id} onPrimaryChanged={loadServer} />
+      )}
+
+      {tab === "startup" && id && (
+        <WorkspaceStartupPtero targetType="mc" targetId={id} onSaved={loadServer} />
+      )}
+
+      {tab === "webhooks" && id && (
+        <WorkspaceMountsAndWebhooks
+          targetType="mc"
+          targetId={id}
+          serverRecord={server}
+          onSplitCreated={loadServer}
+        />
       )}
 
       {tab === "settings" && (
