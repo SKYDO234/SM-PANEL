@@ -34,6 +34,7 @@ import {
   pterodactylRouter,
   pterodactylApplicationApiRouter,
 } from "./src/server/routes/pterodactyl.js";
+import { discordBotManager } from "./src/server/services/discordBotService.js";
 
 initDatabase();
 
@@ -254,6 +255,7 @@ const isProd = process.env.NODE_ENV === "production";
 async function bootstrap() {
   await seedInitialDemoServers();
   panelScheduler.init();
+  await discordBotManager.initFromSettings().catch(() => {});
   const edition = getActiveEdition();
   if (edition === "minecraft" || edition === "both") {
     await initSftpServer().catch((e) => console.warn("[SFTP] Startup warning:", e.message));

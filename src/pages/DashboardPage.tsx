@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import {
   Gamepad2,
   Container,
@@ -16,32 +16,61 @@ import {
   Activity,
   KeyRound,
   Boxes,
+  Rocket,
+  Send,
+  Shield,
+  Heart,
+  Utensils,
+  Gift,
 } from "lucide-react";
 import { AreaChart, Area, ResponsiveContainer, Tooltip, XAxis } from "recharts";
 import { api, formatBytes, formatUptime } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
 
 export default function DashboardPage() {
-  const { user, quota, panelSettings } = useAuth();
+  const { user, quota, panelSettings, refreshUser } = useAuth();
+  const navigate = useNavigate();
   const edition = panelSettings.panel_edition || "both";
   const allowMc = edition === "minecraft" || edition === "both";
   const allowDocker = edition === "docker" || edition === "both";
   const [sys, setSys] = useState<any>(null);
   const [mcServers, setMcServers] = useState<any[]>([]);
   const [vms, setVms] = useState<any[]>([]);
+  const [eggs, setEggs] = useState<any[]>([]);
+  const [recentActivity, setRecentActivity] = useState<any[]>([]);
   const [telemetryHistory, setTelemetryHistory] = useState<Array<{ t: string; cpu: number; mem: number }>>([]);
   const [busyId, setBusyId] = useState<string | null>(null);
 
+  // Built-in Dashboard Instant Server Builder ("Build in Dashboard")
+  const [quickName, setQuickName] = useState("My-Cloud-Server");
+  const [quickEggId, setQuickEggId] = useState("egg-paper");
+  const [quickRam, setQuickRam] = useState(2048);
+  const [quickCpu, setQuickCpu] = useState(200);
+  const [quickDisk, setQuickDisk] = useState(20);
+  const [quickDeploying, setQuickDeploying] = useState(false);
+
+  // Built-in Dashboard Quick Console & Player 1-Click Bar
+  const [selectedSrvId, setSelectedSrvId] = useState("");
+  const [quickCmd, setQuickCmd] = useState("");
+  const [quickPlayer, setQuickPlayer] = useState("");
+  const [dashFeedback, setDashFeedback] = useState<string | null>(null);
+
   const loadAll = async () => {
     try {
-      const [sysRes, mcRes, vmRes] = await Promise.all([
+      const [sysRes, mcRes, vmRes, catRes, actRes] = await Promise.all([
         api.get("/system/stats"),
         api.get("/mc"),
         api.get("/docker"),
+        api.get("/ptero/catalog"),
+        api.get("/ptero/activity"),
       ]);
       setSys(sysRes.data);
-      setMcServers(mcRes.data.servers || []);
+      const srvList = mcRes.data.servers || [];
+      setMcServers(srvList);
+      if (!selectedSrvId && srvList[0]?.id) setSelectedSrvId(srvList[0].id);
       setVms(vmRes.data.vms || []);
+      setEggs(catRes.data.eggs || []);
+      setRecentActivity((actRes.data.logs || []).slice(0, 6));
 
       const nowLabel = new Date().toLocaleTimeString([], { minute: "2-digit", second: "2-digit" });
       setTelemetryHistory((prev) => [
@@ -73,8 +102,69 @@ export default function DashboardPage() {
     }
   };
 
+  const showToast = (msg: string) => {
+    setDashFeedback(msg);
+    setTimeout(() => setDashFeedback(null), 2600);
+  };
+
+  const handleQuickDashboardDeploy = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!quickName.trim()) return;
+    try {
+      setQuickDeploying(true);
+      const chosenEgg = eggs.find((x) => x.id === quickEggId);
+      const res = await api.post("/mc", {
+        name: quickName.trim(),
+        egg_id: quickEggId,
+        nest_id: chosenEgg?.nest_id || "nest-minecraft",
+        software: chosenEgg?.software_code || "PAPER",
+        version: "1.21.4",
+        ram_mb: quickRam,
+        cpu_limit: quickCpu,
+        disk_gb: quickDisk,
+        autoStart: true,
+      });
+      await refreshUser();
+      await loadAll();
+      if (res.data.server?.id) {
+        navigate(`/minecraft/${res.data.server.id}`);
+      }
+    } catch (err: any) {
+      alert(err.response?.data?.error || "Quick deploy failed");
+    } finally {
+      setQuickDeploying(false);
+    }
+  };
+
+  const handleQuickConsoleSend = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedSrvId || !quickCmd.trim()) return;
+    await api.post(`/mc/${selectedSrvId}/command`, { command: quickCmd.trim() });
+    showToast(`Sent '/${quickCmd.trim()}' to ${selectedSrvId}`);
+    setQuickCmd("");
+  };
+
+  const handleDashPlayerAction = async (action: string, payload: Record<string, any> = {}) => {
+    if (!selectedSrvId || !quickPlayer.trim()) {
+      alert("Select a server and type a player username first!");
+      return;
+    }
+    await api.post(`/ptero/servers/mc/${selectedSrvId}/players/quick-action`, {
+      player: quickPlayer.trim(),
+      action,
+      payload,
+    });
+    showToast(`1-Click ${action.toUpperCase()} applied to ${quickPlayer.trim()}!`);
+  };
+
   return (
     <div className="space-y-6">
+      {dashFeedback && (
+        <div className="p-3 rounded-xl bg-emerald-500/15 border border-emerald-500/35 text-xs font-mono text-emerald-300">
+          ⚡ {dashFeedback}
+        </div>
+      )}
+
       {/* Welcome Banner + Quick Actions */}
       <div className="sm-card rounded-2xl p-6 border border-white/[0.08] relative overflow-hidden">
         <div className="absolute -right-20 -top-24 w-72 h-72 rounded-full bg-orange-500/10 blur-3xl pointer-events-none" />
@@ -122,6 +212,139 @@ export default function DashboardPage() {
           </div>
         </div>
       </div>
+
+      {/* BUILT-IN DASHBOARD WORKBENCH (Instant Server Builder + Quick Console & 1-Click Player Actions) */}
+      {allowMc && (
+        <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
+          <form
+            onSubmit={handleQuickDashboardDeploy}
+            className="xl:col-span-7 sm-card rounded-2xl p-5 border border-orange-500/25 space-y-3.5"
+          >
+            <div className="flex items-center justify-between">
+              <div>
+                <h2 className="text-sm font-extrabold text-white flex items-center gap-2">
+                  <Rocket className="w-4 h-4 text-orange-400" />
+                  Build & Launch Server Directly in Dashboard
+                </h2>
+                <p className="text-[11px] text-zinc-400">
+                  Pick a Pterodactyl Egg & resource allocation to spin up a live server in one click.
+                </p>
+              </div>
+              <Link to="/deploy" className="text-[11px] text-orange-400 hover:underline">
+                Advanced Options →
+              </Link>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
+              <input
+                value={quickName}
+                onChange={(e) => setQuickName(e.target.value)}
+                placeholder="Server Name"
+                className="sm-input text-xs col-span-2"
+                required
+              />
+              <select
+                value={quickEggId}
+                onChange={(e) => setQuickEggId(e.target.value)}
+                className="sm-input text-xs"
+              >
+                {eggs.map((eg) => (
+                  <option key={eg.id} value={eg.id}>
+                    {eg.name}
+                  </option>
+                ))}
+              </select>
+              <select
+                value={quickRam}
+                onChange={(e) => setQuickRam(Number(e.target.value))}
+                className="sm-input font-mono text-xs"
+              >
+                <option value={1024}>1 GB RAM</option>
+                <option value={2048}>2 GB RAM</option>
+                <option value={4096}>4 GB RAM</option>
+                <option value={8192}>8 GB RAM</option>
+              </select>
+              <button
+                type="submit"
+                disabled={quickDeploying}
+                className="sm-btn-primary py-2 px-3 text-xs font-bold flex items-center justify-center gap-1.5"
+              >
+                <Plus className="w-4 h-4" />
+                {quickDeploying ? "Building..." : "Build Now"}
+              </button>
+            </div>
+          </form>
+
+          <div className="xl:col-span-5 sm-card rounded-2xl p-5 border border-white/[0.08] space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-sm font-extrabold text-white flex items-center gap-2">
+                <Terminal className="w-4 h-4 text-emerald-400" />
+                Quick Console & 1-Click Player Controls
+              </h2>
+              <select
+                value={selectedSrvId}
+                onChange={(e) => setSelectedSrvId(e.target.value)}
+                className="px-2.5 py-1 rounded-lg bg-zinc-900 border border-zinc-800 text-xs text-zinc-200 max-w-44"
+              >
+                {mcServers.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name} (:{s.port})
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <form onSubmit={handleQuickConsoleSend} className="flex gap-2">
+              <input
+                value={quickCmd}
+                onChange={(e) => setQuickCmd(e.target.value)}
+                placeholder="Send console command (e.g. say Hello World)"
+                className="sm-input font-mono text-xs flex-1"
+              />
+              <button type="submit" className="px-3 py-1.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-xs font-bold text-white flex items-center gap-1">
+                <Send className="w-3.5 h-3.5 text-orange-400" /> Run
+              </button>
+            </form>
+
+            <div className="flex flex-wrap items-center gap-1.5 pt-1">
+              <input
+                value={quickPlayer}
+                onChange={(e) => setQuickPlayer(e.target.value)}
+                placeholder="Player name..."
+                className="px-2.5 py-1.5 rounded-lg bg-zinc-950 border border-zinc-800 font-mono text-xs text-zinc-200 w-32"
+              />
+              <button
+                type="button"
+                onClick={() => handleDashPlayerAction("op")}
+                className="px-2.5 py-1.5 rounded-lg bg-orange-500/20 text-orange-300 text-[11px] font-bold flex items-center gap-1"
+              >
+                <Shield className="w-3 h-3" /> OP
+              </button>
+              <button
+                type="button"
+                onClick={() => handleDashPlayerAction("heal")}
+                className="px-2.5 py-1.5 rounded-lg bg-rose-500/20 text-rose-300 text-[11px] font-bold flex items-center gap-1"
+              >
+                <Heart className="w-3 h-3" /> Heal
+              </button>
+              <button
+                type="button"
+                onClick={() => handleDashPlayerAction("feed")}
+                className="px-2.5 py-1.5 rounded-lg bg-amber-500/20 text-amber-300 text-[11px] font-bold flex items-center gap-1"
+              >
+                <Utensils className="w-3 h-3" /> Feed
+              </button>
+              <button
+                type="button"
+                onClick={() => handleDashPlayerAction("give_item", { item: "diamond", count: 64 })}
+                className="px-2.5 py-1.5 rounded-lg bg-sky-500/20 text-sky-300 text-[11px] font-bold flex items-center gap-1"
+              >
+                <Gift className="w-3 h-3" /> 64💎
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* KPI Stat Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">

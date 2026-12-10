@@ -35,11 +35,13 @@ import WorkspaceSchedules from "../components/shared/WorkspaceSchedules";
 import WorkspaceSubusers from "../components/shared/WorkspaceSubusers";
 import WorkspaceDatabases from "../components/shared/WorkspaceDatabases";
 import WorkspaceMountsAndWebhooks from "../components/shared/WorkspaceMountsAndWebhooks";
+import WorkspaceSubdomains from "../components/shared/WorkspaceSubdomains";
 
 type VmTab =
   | "webssh"
   | "overview"
   | "analytics"
+  | "subdomains"
   | "network"
   | "files"
   | "databases"
@@ -251,6 +253,7 @@ export default function DockerDetailPage() {
     { id: "webssh", label: "WebSSH Terminal", icon: <Terminal className="w-3.5 h-3.5" /> },
     { id: "overview", label: "Overview & Logs", icon: <Activity className="w-3.5 h-3.5" /> },
     { id: "analytics", label: "Analytics", icon: <BarChart3 className="w-3.5 h-3.5" /> },
+    { id: "subdomains", label: "Subdomain", icon: <Network className="w-3.5 h-3.5" /> },
     { id: "network", label: "Network & Ports", icon: <Network className="w-3.5 h-3.5" /> },
     { id: "files", label: "File Manager", icon: <Folder className="w-3.5 h-3.5" /> },
     { id: "databases", label: "Databases", icon: <Database className="w-3.5 h-3.5" /> },
@@ -709,6 +712,10 @@ export default function DockerDetailPage() {
             </div>
           )}
         </div>
+      )}
+
+      {tab === "subdomains" && id && (
+        <WorkspaceSubdomains targetType="vm" targetId={id} onChanged={loadVm} />
       )}
 
       {tab === "databases" && id && <WorkspaceDatabases targetType="vm" targetId={id} />}

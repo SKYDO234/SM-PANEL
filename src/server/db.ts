@@ -378,6 +378,58 @@ export function initDatabase() {
       last_status TEXT DEFAULT '',
       created_at TEXT DEFAULT CURRENT_TIMESTAMP
     );
+
+    -- Pterodactyl Subdomain Manager (Root DNS Zones + Server A/SRV Subdomains)
+    CREATE TABLE IF NOT EXISTS subdomain_domains (
+      id TEXT PRIMARY KEY,
+      domain TEXT UNIQUE NOT NULL,
+      provider TEXT DEFAULT 'cloudflare',
+      zone_id TEXT DEFAULT '',
+      api_token TEXT DEFAULT '',
+      target_ip TEXT DEFAULT '127.0.0.1',
+      is_active INTEGER DEFAULT 1,
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE TABLE IF NOT EXISTS server_subdomains (
+      id TEXT PRIMARY KEY,
+      domain_id TEXT NOT NULL,
+      target_type TEXT NOT NULL,
+      target_id TEXT NOT NULL,
+      sub_label TEXT NOT NULL,
+      full_domain TEXT UNIQUE NOT NULL,
+      record_type TEXT DEFAULT 'SRV',
+      port INTEGER NOT NULL,
+      target_ip TEXT DEFAULT '127.0.0.1',
+      synced_external INTEGER DEFAULT 0,
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY (domain_id) REFERENCES subdomain_domains(id) ON DELETE CASCADE
+    );
+
+    -- Discord Provisioning Bot Logs & Linked Accounts
+    CREATE TABLE IF NOT EXISTS discord_bot_logs (
+      id TEXT PRIMARY KEY,
+      level TEXT DEFAULT 'info',
+      actor TEXT DEFAULT 'system',
+      command TEXT DEFAULT '',
+      message TEXT NOT NULL,
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP
+    );
+
+    -- Cloudflare Zero Trust Tunnels (cloudflared)
+    CREATE TABLE IF NOT EXISTS cloudflare_tunnels (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      account_id TEXT DEFAULT '',
+      tunnel_id TEXT DEFAULT '',
+      tunnel_token TEXT NOT NULL,
+      hostname TEXT DEFAULT '',
+      service_url TEXT DEFAULT 'http://127.0.0.1:3000',
+      status TEXT DEFAULT 'stopped',
+      pid INTEGER DEFAULT 0,
+      last_error TEXT DEFAULT '',
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP
+    );
   `);
 
   migrateNodesSchema();
@@ -417,9 +469,38 @@ function migrateNodesSchema() {
   addMcCol("allocation_limit", "INTEGER DEFAULT 5");
   addMcCol("backup_limit", "INTEGER DEFAULT 10");
   addMcCol("oom_disabled", "INTEGER DEFAULT 0");
+
+  const userCols = db.prepare("PRAGMA table_info(users)").all() as Array<{ name: string }>;
+  const existingUsers = new Set(userCols.map((c) => c.name));
+  if (!existingUsers.has("discord_id")) {
+    db.exec("ALTER TABLE users ADD COLUMN discord_id TEXT DEFAULT '';");
+  }
+
+  const subCols = db.prepare("PRAGMA table_info(server_subdomains)").all() as Array<{ name: string }>;
+  const existingSub = new Set(subCols.map((c) => c.name));
+  if (!existingSub.has("cf_a_record_id")) {
+    db.exec("ALTER TABLE server_subdomains ADD COLUMN cf_a_record_id TEXT DEFAULT '';");
+  }
+  if (!existingSub.has("cf_srv_record_id")) {
+    db.exec("ALTER TABLE server_subdomains ADD COLUMN cf_srv_record_id TEXT DEFAULT '';");
+  }
+  if (!existingSub.has("proxied")) {
+    db.exec("ALTER TABLE server_subdomains ADD COLUMN proxied INTEGER DEFAULT 0;");
+  }
 }
 
 function seedPterodactylDefaults() {
+  // 0. Seed Default Root Subdomain Zones
+  const domCount = (db.prepare("SELECT COUNT(*) as c FROM subdomain_domains").get() as any)?.c || 0;
+  if (domCount === 0) {
+    const insDom = db.prepare(`
+      INSERT INTO subdomain_domains (id, domain, provider, zone_id, api_token, target_ip, is_active)
+      VALUES (?, ?, ?, '', '', '127.0.0.1', 1)
+    `);
+    insDom.run("dom-smpanel", "play.smpanel.gg", "cloudflare");
+    insDom.run("dom-mcnetwork", "mc.smpanel.cloud", "cloudflare");
+  }
+
   // 1. Seed Locations
   const locCount = (db.prepare("SELECT COUNT(*) as c FROM locations").get() as any)?.c || 0;
   if (locCount === 0) {

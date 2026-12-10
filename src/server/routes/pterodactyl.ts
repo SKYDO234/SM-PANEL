@@ -22,7 +22,15 @@ import {
   exportPterodactylEggJson,
 } from "../services/pterodactylService.js";
 import { resolveSafeWorkspacePath } from "../services/workspaceService.js";
-import { provisionMinecraftFiles, restartMinecraftServer, stopMinecraftServer } from "../services/minecraftRuntime.js";
+import {
+  provisionMinecraftFiles,
+  restartMinecraftServer,
+  stopMinecraftServer,
+  performPlayerQuickAction,
+} from "../services/minecraftRuntime.js";
+import { discordBotManager } from "../services/discordBotService.js";
+import { cloudflareManager } from "../services/cloudflareService.js";
+import axios from "axios";
 
 export const pterodactylRouter = Router();
 export const pterodactylApplicationApiRouter = Router();
@@ -852,6 +860,437 @@ pterodactylRouter.post("/servers/:type/:id/files/bulk-delete", async (req: Reque
     } catch {}
   }
   res.json({ deleted });
+});
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 7. SUBDOMAIN MANAGER (Admin Root Domains + Per-Server A/SRV Subdomains)
+// ═══════════════════════════════════════════════════════════════════════════════
+pterodactylRouter.get("/admin/subdomain-domains", requireAdmin, (_req: Request, res: Response) => {
+  const domains = db
+    .prepare(
+      `SELECT d.*, (SELECT COUNT(*) FROM server_subdomains s WHERE s.domain_id = d.id) as record_count
+       FROM subdomain_domains d ORDER BY d.created_at ASC`
+    )
+    .all();
+  const records = db
+    .prepare(
+      `SELECT s.*, d.domain as root_domain
+       FROM server_subdomains s
+       LEFT JOIN subdomain_domains d ON s.domain_id = d.id
+       ORDER BY s.created_at DESC`
+    )
+    .all();
+  res.json({ domains, records });
+});
+
+pterodactylRouter.post("/admin/subdomain-domains", requireAdmin, (req: Request, res: Response) => {
+  const { domain, provider = "cloudflare", zoneId = "", apiToken = "", targetIp = "127.0.0.1" } = req.body || {};
+  const cleanDom = String(domain || "")
+    .trim()
+    .toLowerCase()
+    .replace(/^\.+|\.+$/g, "");
+  if (!cleanDom || !cleanDom.includes(".")) {
+    res.status(400).json({ error: "Valid root domain is required (e.g. play.mydomain.com)" });
+    return;
+  }
+  const id = "dom-" + crypto.randomUUID().slice(0, 8);
+  db.prepare(`
+    INSERT INTO subdomain_domains (id, domain, provider, zone_id, api_token, target_ip, is_active)
+    VALUES (?, ?, ?, ?, ?, ?, 1)
+  `).run(id, cleanDom, provider, zoneId.trim(), apiToken.trim(), targetIp.trim() || "127.0.0.1");
+  res.status(201).json({ domain: db.prepare("SELECT * FROM subdomain_domains WHERE id = ?").get(id) });
+});
+
+pterodactylRouter.delete("/admin/subdomain-domains/:id", requireAdmin, (req: Request, res: Response) => {
+  db.prepare("DELETE FROM subdomain_domains WHERE id = ?").run(req.params.id);
+  res.json({ ok: true });
+});
+
+pterodactylRouter.get("/servers/:type/:id/subdomains", (req: Request, res: Response) => {
+  const ctx = getAuthorizedTarget(req, res);
+  if (!ctx) return;
+  const domains = db.prepare("SELECT id, domain, provider, target_ip FROM subdomain_domains WHERE is_active = 1").all();
+  const subdomains = db
+    .prepare(
+      `SELECT s.*, d.domain as root_domain
+       FROM server_subdomains s
+       LEFT JOIN subdomain_domains d ON s.domain_id = d.id
+       WHERE s.target_type = ? AND s.target_id = ?
+       ORDER BY s.created_at DESC`
+    )
+    .all(ctx.targetType, ctx.targetId);
+  res.json({ domains, subdomains });
+});
+
+pterodactylRouter.post("/servers/:type/:id/subdomains", async (req: Request, res: Response) => {
+  const ctx = getAuthorizedTarget(req, res);
+  if (!ctx) return;
+  const { subLabel, domainId } = req.body || {};
+  const cleanSub = String(subLabel || "")
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9-]/g, "");
+  if (!cleanSub || cleanSub.length < 2) {
+    res.status(400).json({ error: "Subdomain prefix must be at least 2 alphanumeric characters" });
+    return;
+  }
+
+  const rootDom =
+    (db.prepare("SELECT * FROM subdomain_domains WHERE id = ?").get(domainId) as any) ||
+    (db.prepare("SELECT * FROM subdomain_domains WHERE is_active = 1 LIMIT 1").get() as any);
+  if (!rootDom) {
+    res.status(400).json({ error: "No root domain configured by administrator" });
+    return;
+  }
+
+  const fullDomain = `${cleanSub}.${rootDom.domain}`;
+  const conflict = db.prepare("SELECT id FROM server_subdomains WHERE full_domain = ?").get(fullDomain);
+  if (conflict) {
+    res.status(400).json({ error: `Subdomain '${fullDomain}' is already taken` });
+    return;
+  }
+
+  const port = ctx.targetType === "mc" ? ctx.record.port : ctx.record.port_ssh;
+  let syncedExternal = 0;
+  let cfARecordId = "";
+  let cfSrvRecordId = "";
+  const proxied = Boolean(req.body?.proxied) && ctx.targetType !== "mc";
+
+  // Live Cloudflare DNS A + _minecraft._tcp SRV sync via global or per-zone Cloudflare credentials
+  if (rootDom.provider === "cloudflare" && rootDom.zone_id) {
+    const syncOut = await cloudflareManager.syncServerSubdomainToCloudflare({
+      zoneId: rootDom.zone_id,
+      zoneToken: rootDom.api_token || undefined,
+      subLabel: cleanSub,
+      fullDomain,
+      targetIp: rootDom.target_ip || "127.0.0.1",
+      port,
+      isMinecraft: ctx.targetType === "mc",
+      proxied,
+    });
+    if (syncOut.synced) {
+      syncedExternal = 1;
+      cfARecordId = syncOut.aRecordId;
+      cfSrvRecordId = syncOut.srvRecordId;
+    }
+  }
+
+  const id = "sub-" + crypto.randomUUID().slice(0, 8);
+  db.prepare(`
+    INSERT INTO server_subdomains (
+      id, domain_id, target_type, target_id, sub_label, full_domain, record_type, port, target_ip,
+      synced_external, cf_a_record_id, cf_srv_record_id, proxied
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(
+    id,
+    rootDom.id,
+    ctx.targetType,
+    ctx.targetId,
+    cleanSub,
+    fullDomain,
+    ctx.targetType === "mc" ? "A + SRV (_minecraft._tcp)" : "A",
+    port,
+    rootDom.target_ip || "127.0.0.1",
+    syncedExternal,
+    cfARecordId,
+    cfSrvRecordId,
+    proxied ? 1 : 0
+  );
+
+  // Set as active server IP alias so players see the custom domain on the server header & allocations!
+  if (ctx.targetType === "mc") {
+    db.prepare("UPDATE mc_servers SET ip_alias = ? WHERE id = ?").run(fullDomain, ctx.targetId);
+  }
+  db.prepare("UPDATE allocations SET ip_alias = ? WHERE assigned_type = ? AND assigned_id = ? AND is_primary = 1").run(
+    fullDomain,
+    ctx.targetType,
+    ctx.targetId
+  );
+
+  logActivity(reqUser(req).id, reqUser(req).username, ctx.targetType, ctx.targetId, "SUBDOMAIN_CREATE", `Bound ${fullDomain}:${port}`);
+  res.status(201).json({ subdomain: db.prepare("SELECT * FROM server_subdomains WHERE id = ?").get(id) });
+});
+
+pterodactylRouter.delete("/servers/:type/:id/subdomains/:subId", async (req: Request, res: Response) => {
+  const ctx = getAuthorizedTarget(req, res);
+  if (!ctx) return;
+  const sub = db
+    .prepare("SELECT * FROM server_subdomains WHERE id = ? AND target_id = ?")
+    .get(req.params.subId, ctx.targetId) as any;
+  if (sub) {
+    const dom = db.prepare("SELECT * FROM subdomain_domains WHERE id = ?").get(sub.domain_id) as any;
+    if (dom?.zone_id && (sub.cf_a_record_id || sub.cf_srv_record_id)) {
+      await cloudflareManager.removeServerSubdomainFromCloudflare(
+        dom.zone_id,
+        dom.api_token || undefined,
+        sub.cf_a_record_id || "",
+        sub.cf_srv_record_id || ""
+      );
+    }
+    db.prepare("DELETE FROM server_subdomains WHERE id = ?").run(sub.id);
+    if (ctx.targetType === "mc" && ctx.record.ip_alias === sub.full_domain) {
+      db.prepare("UPDATE mc_servers SET ip_alias = '' WHERE id = ?").run(ctx.targetId);
+    }
+  }
+  res.json({ ok: true });
+});
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 8. ONE-CLICK LIVE PLAYER MANAGER ACTIONS (OP, Items, Health, Hunger, Gamemode)
+// ═══════════════════════════════════════════════════════════════════════════════
+pterodactylRouter.post("/servers/mc/:id/players/quick-action", async (req: Request, res: Response) => {
+  req.params.type = "mc";
+  const ctx = getAuthorizedTarget(req, res);
+  if (!ctx) return;
+  try {
+    const { player, action, payload } = req.body || {};
+    const result = await performPlayerQuickAction(ctx.targetId, player, action, payload || {});
+    logActivity(
+      reqUser(req).id,
+      reqUser(req).username,
+      "mc",
+      ctx.targetId,
+      `PLAYER_${String(action).toUpperCase()}`,
+      `Executed ${action} on player ${player}`
+    );
+    res.json(result);
+  } catch (err: any) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 9. DISCORD BOT PROVISIONING CONTROLLER & INTERACTIVE SIMULATOR (Admin/Owner)
+// ═══════════════════════════════════════════════════════════════════════════════
+pterodactylRouter.get("/admin/discord-bot", requireAdmin, (_req: Request, res: Response) => {
+  res.json({
+    state: discordBotManager.getState(),
+    logs: discordBotManager.getLogs(50),
+  });
+});
+
+pterodactylRouter.post("/admin/discord-bot/connect", requireAdmin, async (req: Request, res: Response) => {
+  try {
+    const { token, guildId, adminIds, prefix, enabled = true } = req.body || {};
+    const state = await discordBotManager.configureAndStart({
+      token,
+      guildId,
+      adminIds,
+      prefix,
+      enabled,
+    });
+    res.json({ state, logs: discordBotManager.getLogs(50) });
+  } catch (err: any) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+pterodactylRouter.post("/admin/discord-bot/stop", requireAdmin, (_req: Request, res: Response) => {
+  discordBotManager.stopBot();
+  res.json({ state: discordBotManager.getState(), logs: discordBotManager.getLogs(50) });
+});
+
+pterodactylRouter.post("/admin/discord-bot/simulate", requireAdmin, async (req: Request, res: Response) => {
+  try {
+    const { message, asAdmin = true, discordUsername } = req.body || {};
+    const actorName = discordUsername?.trim() || reqUser(req).username || "ServerOwner";
+    const reply = await discordBotManager.processIncomingCommand({
+      channelId: "admin-sim-channel",
+      discordUserId: `sim-${reqUser(req).id}`,
+      discordUserTag: actorName,
+      isDiscordAdminOrOwner: Boolean(asAdmin),
+      content: String(message || ""),
+    });
+    res.json({
+      reply,
+      state: discordBotManager.getState(),
+      logs: discordBotManager.getLogs(50),
+    });
+  } catch (err: any) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// 10. Admin Global Servers Directory (Pterodactyl Admin -> Servers equivalent)
+pterodactylRouter.get("/admin/all-servers", requireAdmin, (_req: Request, res: Response) => {
+  const mcServers = db
+    .prepare(
+      `SELECT m.*, u.username as owner_username, u.email as owner_email, e.name as egg_name
+       FROM mc_servers m
+       LEFT JOIN users u ON m.owner_id = u.id
+       LEFT JOIN eggs e ON m.egg_id = e.id
+       ORDER BY m.created_at DESC`
+    )
+    .all();
+  const dockerVms = db
+    .prepare(
+      `SELECT v.*, u.username as owner_username, u.email as owner_email
+       FROM docker_vms v
+       LEFT JOIN users u ON v.owner_id = u.id
+       ORDER BY v.created_at DESC`
+    )
+    .all();
+  res.json({ mcServers, dockerVms });
+});
+
+pterodactylRouter.post("/admin/servers/:type/:id/toggle-suspend", requireAdmin, async (req: Request, res: Response) => {
+  const { type, id } = req.params;
+  if (type === "mc") {
+    const row = db.prepare("SELECT * FROM mc_servers WHERE id = ?").get(id) as any;
+    if (!row) return res.status(404).json({ error: "Server not found" });
+    const nextSusp = row.suspended ? 0 : 1;
+    if (nextSusp) await stopMinecraftServer(id, true).catch(() => {});
+    db.prepare("UPDATE mc_servers SET suspended = ? WHERE id = ?").run(nextSusp, id);
+    return res.json({ suspended: Boolean(nextSusp) });
+  } else {
+    const row = db.prepare("SELECT * FROM docker_vms WHERE id = ?").get(id) as any;
+    if (!row) return res.status(404).json({ error: "VM not found" });
+    const nextSusp = row.is_suspended ? 0 : 1;
+    db.prepare("UPDATE docker_vms SET is_suspended = ? WHERE id = ?").run(nextSusp, id);
+    return res.json({ suspended: Boolean(nextSusp) });
+  }
+});
+
+// 11. Client Global Activity Stream (User Panel Activity Page)
+pterodactylRouter.get("/activity", (req: Request, res: Response) => {
+  const u = reqUser(req);
+  const logs = isPrivileged(req)
+    ? db.prepare("SELECT * FROM activity_logs ORDER BY created_at DESC LIMIT 120").all()
+    : db.prepare("SELECT * FROM activity_logs WHERE user_id = ? ORDER BY created_at DESC LIMIT 120").all(u.id);
+  res.json({ logs });
+});
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 12. CLOUDFLARE INTEGRATION HUB (API Connect, Zones, DNS Manager, SSL & Tunnels)
+// ═══════════════════════════════════════════════════════════════════════════════
+pterodactylRouter.get("/admin/cloudflare/status", requireAdmin, (_req: Request, res: Response) => {
+  const status = cloudflareManager.getStatus();
+  const syncedDomains = db
+    .prepare("SELECT id, domain, provider, zone_id, target_ip, is_active FROM subdomain_domains ORDER BY created_at ASC")
+    .all();
+  const tunnels = cloudflareManager.listTunnels();
+  res.json({ status, domains: syncedDomains, tunnels });
+});
+
+pterodactylRouter.post("/admin/cloudflare/connect", requireAdmin, async (req: Request, res: Response) => {
+  try {
+    const out = await cloudflareManager.connectAndVerify(req.body || {});
+    logActivity(reqUser(req).id, reqUser(req).username, "cloudflare", "global", "CF_CONNECT", "Connected Cloudflare API");
+    res.json(out);
+  } catch (err: any) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+pterodactylRouter.post("/admin/cloudflare/disconnect", requireAdmin, (req: Request, res: Response) => {
+  const status = cloudflareManager.disconnect();
+  logActivity(reqUser(req).id, reqUser(req).username, "cloudflare", "global", "CF_DISCONNECT", "Disconnected Cloudflare API");
+  res.json({ status });
+});
+
+pterodactylRouter.post("/admin/cloudflare/sync-zones", requireAdmin, async (_req: Request, res: Response) => {
+  try {
+    const zones = await cloudflareManager.fetchZones();
+    res.json({ zones, status: cloudflareManager.getStatus() });
+  } catch (err: any) {
+    res.status(400).json({ error: err.response?.data?.errors?.[0]?.message || err.message });
+  }
+});
+
+pterodactylRouter.get("/admin/cloudflare/zones/:zoneId/records", requireAdmin, async (req: Request, res: Response) => {
+  try {
+    const records = await cloudflareManager.listZoneDnsRecords(req.params.zoneId);
+    res.json({ records });
+  } catch (err: any) {
+    res.status(400).json({ error: err.response?.data?.errors?.[0]?.message || err.message });
+  }
+});
+
+pterodactylRouter.post("/admin/cloudflare/zones/:zoneId/records", requireAdmin, async (req: Request, res: Response) => {
+  try {
+    const record = await cloudflareManager.createZoneDnsRecord(req.params.zoneId, req.body || {});
+    res.status(201).json({ record });
+  } catch (err: any) {
+    res.status(400).json({ error: err.response?.data?.errors?.[0]?.message || err.message });
+  }
+});
+
+pterodactylRouter.patch(
+  "/admin/cloudflare/zones/:zoneId/records/:recordId",
+  requireAdmin,
+  async (req: Request, res: Response) => {
+    try {
+      const record = await cloudflareManager.updateZoneDnsRecord(
+        req.params.zoneId,
+        req.params.recordId,
+        req.body || {}
+      );
+      res.json({ record });
+    } catch (err: any) {
+      res.status(400).json({ error: err.response?.data?.errors?.[0]?.message || err.message });
+    }
+  }
+);
+
+pterodactylRouter.delete(
+  "/admin/cloudflare/zones/:zoneId/records/:recordId",
+  requireAdmin,
+  async (req: Request, res: Response) => {
+    try {
+      await cloudflareManager.deleteZoneDnsRecord(req.params.zoneId, req.params.recordId);
+      res.json({ ok: true });
+    } catch (err: any) {
+      res.status(400).json({ error: err.response?.data?.errors?.[0]?.message || err.message });
+    }
+  }
+);
+
+pterodactylRouter.get("/admin/cloudflare/zones/:zoneId/settings", requireAdmin, async (req: Request, res: Response) => {
+  try {
+    const data = await cloudflareManager.getZoneSslAndSecurity(req.params.zoneId);
+    res.json(data);
+  } catch (err: any) {
+    res.status(400).json({ error: err.response?.data?.errors?.[0]?.message || err.message });
+  }
+});
+
+pterodactylRouter.patch("/admin/cloudflare/zones/:zoneId/settings", requireAdmin, async (req: Request, res: Response) => {
+  try {
+    const data = await cloudflareManager.setZoneSslOrUnderAttack(req.params.zoneId, req.body || {});
+    res.json(data);
+  } catch (err: any) {
+    res.status(400).json({ error: err.response?.data?.errors?.[0]?.message || err.message });
+  }
+});
+
+// Cloudflare Zero Trust Tunnels (`cloudflared`)
+pterodactylRouter.post("/admin/cloudflare/tunnels", requireAdmin, (req: Request, res: Response) => {
+  const { name, tunnelToken, hostname = "", serviceUrl = "http://127.0.0.1:3000" } = req.body || {};
+  if (!name?.trim() || !tunnelToken?.trim()) {
+    res.status(400).json({ error: "Tunnel Name and Cloudflare Tunnel Token (eyJhI...) are required" });
+    return;
+  }
+  const tunnel = cloudflareManager.createTunnel({ name, tunnelToken, hostname, serviceUrl });
+  res.status(201).json({ tunnel });
+});
+
+pterodactylRouter.post("/admin/cloudflare/tunnels/:id/start", requireAdmin, async (req: Request, res: Response) => {
+  try {
+    const tunnel = await cloudflareManager.startTunnel(req.params.id);
+    res.json({ tunnel });
+  } catch (err: any) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+pterodactylRouter.post("/admin/cloudflare/tunnels/:id/stop", requireAdmin, (req: Request, res: Response) => {
+  cloudflareManager.stopTunnel(req.params.id);
+  res.json({ ok: true });
+});
+
+pterodactylRouter.delete("/admin/cloudflare/tunnels/:id", requireAdmin, (req: Request, res: Response) => {
+  cloudflareManager.deleteTunnel(req.params.id);
+  res.json({ ok: true });
 });
 
 // ═══════════════════════════════════════════════════════════════════════════════

@@ -15,11 +15,15 @@ import ImagesPage from "./pages/ImagesPage";
 import ApiKeysPage from "./pages/ApiKeysPage";
 import SupportPage from "./pages/SupportPage";
 import AccountPage from "./pages/AccountPage";
+import ActivityLogsPage from "./pages/ActivityLogsPage";
 
 import AdminOverviewPage from "./pages/admin/AdminOverviewPage";
+import AdminServersPage from "./pages/admin/AdminServersPage";
 import AdminNodesPage from "./pages/admin/AdminNodesPage";
 import AdminNestsPage from "./pages/admin/AdminNestsPage";
 import AdminLocationsPage from "./pages/admin/AdminLocationsPage";
+import AdminSubdomainsPage from "./pages/admin/AdminSubdomainsPage";
+import AdminCloudflarePage from "./pages/admin/AdminCloudflarePage";
 import AdminUsersPage from "./pages/admin/AdminUsersPage";
 import AdminSettingsPage from "./pages/admin/AdminSettingsPage";
 
@@ -57,14 +61,18 @@ export default function App() {
           <Route path="/docker/:id" element={<Protected><DockerDetailPage /></Protected>} />
 
           <Route path="/images" element={<Protected><ImagesPage /></Protected>} />
+          <Route path="/activity" element={<Protected><ActivityLogsPage /></Protected>} />
           <Route path="/api-keys" element={<Protected><ApiKeysPage /></Protected>} />
           <Route path="/support" element={<Protected><SupportPage /></Protected>} />
           <Route path="/account" element={<Protected><AccountPage /></Protected>} />
 
           <Route path="/admin" element={<Protected adminOnly><AdminOverviewPage /></Protected>} />
+          <Route path="/admin/servers" element={<Protected adminOnly><AdminServersPage /></Protected>} />
           <Route path="/admin/nodes" element={<Protected adminOnly><AdminNodesPage /></Protected>} />
           <Route path="/admin/nests" element={<Protected adminOnly><AdminNestsPage /></Protected>} />
           <Route path="/admin/locations" element={<Protected adminOnly><AdminLocationsPage /></Protected>} />
+          <Route path="/admin/subdomains" element={<Protected adminOnly><AdminSubdomainsPage /></Protected>} />
+          <Route path="/admin/cloudflare" element={<Protected adminOnly><AdminCloudflarePage /></Protected>} />
           <Route path="/admin/users" element={<Protected adminOnly><AdminUsersPage /></Protected>} />
           <Route path="/admin/settings" element={<Protected adminOnly><AdminSettingsPage /></Protected>} />
 
