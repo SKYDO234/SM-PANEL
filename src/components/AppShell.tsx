@@ -25,6 +25,10 @@ import {
   Trash2,
   Egg,
   Globe,
+  Globe2,
+  ScrollText,
+  Layers,
+  Cloud,
 } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
 import { api } from "../lib/api";
@@ -223,6 +227,12 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
               Account & Access
             </p>
             <div className="space-y-1">
+              <NavLink to="/activity" className={navLinkClass}>
+                <span className="flex items-center gap-2.5">
+                  <ScrollText className="w-4 h-4" />
+                  Activity & Audit Logs
+                </span>
+              </NavLink>
               <NavLink to="/api-keys" className={navLinkClass}>
                 <span className="flex items-center gap-2.5">
                   <KeyRound className="w-4 h-4" />
@@ -257,6 +267,12 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
                     Admin Overview
                   </span>
                 </NavLink>
+                <NavLink to="/admin/servers" className={navLinkClass}>
+                  <span className="flex items-center gap-2.5">
+                    <Layers className="w-4 h-4" />
+                    All Servers
+                  </span>
+                </NavLink>
                 <NavLink to="/admin/nodes" className={navLinkClass}>
                   <span className="flex items-center gap-2.5">
                     <Server className="w-4 h-4" />
@@ -278,6 +294,21 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
                     Locations & Ports
                   </span>
                 </NavLink>
+                <NavLink to="/admin/subdomains" className={navLinkClass}>
+                  <span className="flex items-center gap-2.5">
+                    <Globe2 className="w-4 h-4" />
+                    Subdomain Zones
+                  </span>
+                </NavLink>
+                <NavLink to="/admin/cloudflare" className={navLinkClass}>
+                  <span className="flex items-center gap-2.5">
+                    <Cloud className="w-4 h-4" />
+                    Cloudflare Connect
+                  </span>
+                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-orange-500/20 text-orange-300 border border-orange-500/30">
+                    CF
+                  </span>
+                </NavLink>
                 <NavLink to="/admin/users" className={navLinkClass}>
                   <span className="flex items-center gap-2.5">
                     <Users className="w-4 h-4" />
@@ -287,7 +318,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
                 <NavLink to="/admin/settings" className={navLinkClass}>
                   <span className="flex items-center gap-2.5">
                     <Settings className="w-4 h-4" />
-                    Panel Settings
+                    Settings & Discord Bot
                   </span>
                 </NavLink>
               </div>

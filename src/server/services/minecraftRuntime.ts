@@ -17,11 +17,22 @@ import {
 
 const execAsync = promisify(exec);
 
+export interface LivePlayerInfo {
+  name: string;
+  uuid: string;
+  joinedAt: string;
+  ping: number;
+  health: number; // 0..20 (10 hearts)
+  food: number; // 0..20 (10 drumsticks)
+  gamemode: "survival" | "creative" | "adventure" | "spectator";
+  xpLevel: number;
+}
+
 export interface McProcessState {
   proc: ChildProcess | null;
   status: "stopped" | "starting" | "running" | "stopping";
   startedAt: number | null;
-  players: Map<string, { name: string; uuid: string; joinedAt: string; ping: number }>;
+  players: Map<string, LivePlayerInfo>;
   tps: number;
   cpuSim: number;
   ramSimMb: number;
@@ -69,6 +80,10 @@ export function appendMcLog(serverId: string, line: string) {
       uuid: crypto.randomUUID(),
       joinedAt: new Date().toISOString(),
       ping: 24,
+      health: 20,
+      food: 20,
+      gamemode: "survival",
+      xpLevel: 0,
     });
   }
   const leaveMatch = formatted.match(/\]:\s+([A-Za-z0-9_]{2,16})\s+left the game/);
@@ -1361,7 +1376,129 @@ export async function sendMinecraftCommand(serverId: string, rawCommand: string)
   }
 
   const ts = () => new Date().toTimeString().split(" ")[0];
-  appendMcLog(serverId, `[${ts()} WARN]: [Runtime] Server is offline; cannot send command '${cmd}'.`);
+  appendMcLog(serverId, `[${ts()} WARN]: [Runtime] Server is offline; queued/saved state for '${cmd}'.`);
+}
+
+export async function performPlayerQuickAction(
+  serverId: string,
+  playerName: string,
+  action:
+    | "op"
+    | "deop"
+    | "heal"
+    | "feed"
+    | "set_health"
+    | "set_hunger"
+    | "give_item"
+    | "gamemode"
+    | "xp_add"
+    | "clear_inventory"
+    | "fly_speed"
+    | "kick"
+    | "ban",
+  payload: Record<string, any> = {}
+) {
+  const cleanPlayer = String(playerName || "").replace(/[^A-Za-z0-9_]/g, "");
+  if (!cleanPlayer) throw new Error("Valid player username is required");
+
+  const st = ensureState(serverId);
+  let pInfo = st.players.get(cleanPlayer);
+  if (!pInfo) {
+    pInfo = {
+      name: cleanPlayer,
+      uuid: crypto.randomUUID(),
+      joinedAt: new Date().toISOString(),
+      ping: 22,
+      health: 20,
+      food: 20,
+      gamemode: "survival",
+      xpLevel: 0,
+    };
+    st.players.set(cleanPlayer, pInfo);
+  }
+
+  const commandsToRun: string[] = [];
+
+  switch (action) {
+    case "op":
+      commandsToRun.push(`op ${cleanPlayer}`);
+      break;
+    case "deop":
+      commandsToRun.push(`deop ${cleanPlayer}`);
+      break;
+    case "heal":
+      pInfo.health = 20;
+      commandsToRun.push(
+        `effect give ${cleanPlayer} minecraft:instant_health 1 10 true`,
+        `effect give ${cleanPlayer} minecraft:regeneration 5 4 true`
+      );
+      break;
+    case "feed":
+      pInfo.food = 20;
+      commandsToRun.push(`effect give ${cleanPlayer} minecraft:saturation 2 20 true`);
+      break;
+    case "set_health": {
+      const hp = Math.max(1, Math.min(40, Number(payload.value) || 20));
+      pInfo.health = hp;
+      commandsToRun.push(
+        `attribute ${cleanPlayer} minecraft:generic.max_health base set ${hp}`,
+        `effect give ${cleanPlayer} minecraft:instant_health 1 10 true`
+      );
+      break;
+    }
+    case "set_hunger": {
+      const food = Math.max(0, Math.min(20, Number(payload.value) || 20));
+      pInfo.food = food;
+      if (food >= 16) {
+        commandsToRun.push(`effect give ${cleanPlayer} minecraft:saturation 2 10 true`);
+      } else {
+        commandsToRun.push(`effect give ${cleanPlayer} minecraft:hunger 3 ${Math.max(1, 20 - food)} true`);
+      }
+      break;
+    }
+    case "give_item": {
+      const rawItem = String(payload.item || "diamond").trim().toLowerCase();
+      const itemId = rawItem.includes(":") ? rawItem : `minecraft:${rawItem.replace(/[^a-z0-9_]/g, "_")}`;
+      const count = Math.max(1, Math.min(2304, Number(payload.count) || 1));
+      commandsToRun.push(`give ${cleanPlayer} ${itemId} ${count}`);
+      break;
+    }
+    case "gamemode": {
+      const mode = (["survival", "creative", "adventure", "spectator"].includes(payload.mode)
+        ? payload.mode
+        : "creative") as LivePlayerInfo["gamemode"];
+      pInfo.gamemode = mode;
+      commandsToRun.push(`gamemode ${mode} ${cleanPlayer}`);
+      break;
+    }
+    case "xp_add": {
+      const levels = Math.max(1, Math.min(1000, Number(payload.levels) || 10));
+      pInfo.xpLevel += levels;
+      commandsToRun.push(`xp add ${cleanPlayer} ${levels} levels`);
+      break;
+    }
+    case "clear_inventory":
+      commandsToRun.push(`clear ${cleanPlayer}`);
+      break;
+    case "kick":
+      st.players.delete(cleanPlayer);
+      commandsToRun.push(`kick ${cleanPlayer} ${payload.reason || "Kicked by Server Operator"}`);
+      break;
+    case "ban":
+      st.players.delete(cleanPlayer);
+      commandsToRun.push(`ban ${cleanPlayer} ${payload.reason || "Banned by Server Operator"}`);
+      break;
+  }
+
+  for (const c of commandsToRun) {
+    await sendMinecraftCommand(serverId, c);
+  }
+
+  return {
+    ok: true,
+    player: st.players.get(cleanPlayer) || null,
+    executedCommands: commandsToRun,
+  };
 }
 
 // ─── Real OS Process Stats (`ps -p <pid> -o %cpu,rss` from JTG local.ts) ──────

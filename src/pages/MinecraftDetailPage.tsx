@@ -48,9 +48,13 @@ import WorkspaceDatabases from "../components/shared/WorkspaceDatabases";
 import WorkspaceAllocations from "../components/shared/WorkspaceAllocations";
 import WorkspaceStartupPtero from "../components/shared/WorkspaceStartupPtero";
 import WorkspaceMountsAndWebhooks from "../components/shared/WorkspaceMountsAndWebhooks";
+import WorkspaceSubdomains from "../components/shared/WorkspaceSubdomains";
+import WorkspacePlayersManager from "../components/minecraft/WorkspacePlayersManager";
 
 type McTab =
   | "console"
+  | "players"
+  | "subdomains"
   | "files"
   | "databases"
   | "allocations"
@@ -59,7 +63,6 @@ type McTab =
   | "plugins"
   | "mods"
   | "properties"
-  | "players"
   | "worlds"
   | "backups"
   | "schedules"
@@ -555,6 +558,8 @@ export default function MinecraftDetailPage() {
 
   const tabs: Array<{ id: McTab; label: string; icon: React.ReactNode }> = [
     { id: "console", label: "Console", icon: <Terminal className="w-3.5 h-3.5" /> },
+    { id: "players", label: "Players & 1-Click", icon: <Users className="w-3.5 h-3.5" /> },
+    { id: "subdomains", label: "Subdomain", icon: <Globe className="w-3.5 h-3.5" /> },
     { id: "files", label: "File Manager", icon: <Folder className="w-3.5 h-3.5" /> },
     { id: "databases", label: "Databases", icon: <Database className="w-3.5 h-3.5" /> },
     { id: "allocations", label: "Network", icon: <Network className="w-3.5 h-3.5" /> },
@@ -563,7 +568,6 @@ export default function MinecraftDetailPage() {
     { id: "plugins", label: "Plugins", icon: <Puzzle className="w-3.5 h-3.5" /> },
     { id: "mods", label: "Mods", icon: <Boxes className="w-3.5 h-3.5" /> },
     { id: "properties", label: "Properties", icon: <Sliders className="w-3.5 h-3.5" /> },
-    { id: "players", label: "Players", icon: <Users className="w-3.5 h-3.5" /> },
     { id: "worlds", label: "Worlds", icon: <Globe className="w-3.5 h-3.5" /> },
     { id: "backups", label: "Backups", icon: <Archive className="w-3.5 h-3.5" /> },
     { id: "schedules", label: "Schedules", icon: <CalendarClock className="w-3.5 h-3.5" /> },
@@ -1096,120 +1100,10 @@ export default function MinecraftDetailPage() {
         </div>
       )}
 
-      {tab === "players" && (
-        <div className="space-y-5">
-          <div className="sm-card rounded-2xl p-5 space-y-4">
-            <h3 className="text-sm font-bold text-white">Player Administration & Live Moderation</h3>
-            <div className="flex flex-wrap gap-2">
-              <input
-                value={targetPlayer}
-                onChange={(e) => setTargetPlayer(e.target.value)}
-                placeholder="Player username (e.g. Notch)"
-                className="sm-input flex-1 min-w-48"
-              />
-              <button
-                onClick={() => targetPlayer && runPlayerCmd(`op ${targetPlayer}`)}
-                className="sm-btn-ghost px-3 py-2 text-xs text-orange-300 flex items-center gap-1"
-              >
-                <Shield className="w-3.5 h-3.5" /> OP
-              </button>
-              <button
-                onClick={() => targetPlayer && runPlayerCmd(`whitelist add ${targetPlayer}`)}
-                className="sm-btn-ghost px-3 py-2 text-xs"
-              >
-                Whitelist Add
-              </button>
-              <button
-                onClick={() => targetPlayer && runPlayerCmd(`ban ${targetPlayer}`)}
-                className="sm-btn-ghost px-3 py-2 text-xs text-rose-300 flex items-center gap-1"
-              >
-                <Ban className="w-3.5 h-3.5" /> Ban
-              </button>
-            </div>
-          </div>
+      {tab === "players" && id && <WorkspacePlayersManager serverId={id} />}
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <div className="sm-card rounded-2xl p-5">
-              <h4 className="text-xs font-bold uppercase tracking-wider text-emerald-400 mb-3">
-                Online Players ({playersData.online.length})
-              </h4>
-              {playersData.online.length === 0 ? (
-                <p className="text-xs text-zinc-500">No players currently online.</p>
-              ) : (
-                playersData.online.map((p) => (
-                  <div key={p.name} className="py-2 flex items-center justify-between text-xs border-b border-white/[0.05]">
-                    <span className="font-semibold text-white">{p.name}</span>
-                    <div className="flex gap-2">
-                      <button onClick={() => runPlayerCmd(`op ${p.name}`)} className="text-orange-400">
-                        OP
-                      </button>
-                      <button onClick={() => runPlayerCmd(`kick ${p.name}`)} className="text-amber-400">
-                        Kick
-                      </button>
-                      <button onClick={() => runPlayerCmd(`ban ${p.name}`)} className="text-rose-400">
-                        Ban
-                      </button>
-                    </div>
-                  </div>
-                ))
-              )}
-            </div>
-
-            <div className="sm-card rounded-2xl p-5 space-y-4">
-              <div>
-                <h4 className="text-xs font-bold uppercase tracking-wider text-orange-400 mb-2">
-                  Operators ({playersData.ops.length})
-                </h4>
-                <div className="flex flex-wrap gap-1.5">
-                  {playersData.ops.map((o: any) => (
-                    <span
-                      key={o.name}
-                      onClick={() => runPlayerCmd(`deop ${o.name}`)}
-                      className="cursor-pointer px-2.5 py-1 rounded-lg bg-orange-500/15 text-orange-300 text-xs"
-                      title="Click to deop"
-                    >
-                      {o.name} ×
-                    </span>
-                  ))}
-                </div>
-              </div>
-
-              <div>
-                <h4 className="text-xs font-bold uppercase tracking-wider text-zinc-400 mb-2">
-                  Whitelisted ({playersData.whitelist.length})
-                </h4>
-                <div className="flex flex-wrap gap-1.5">
-                  {playersData.whitelist.map((w: any) => (
-                    <span
-                      key={w.name}
-                      onClick={() => runPlayerCmd(`whitelist remove ${w.name}`)}
-                      className="cursor-pointer px-2.5 py-1 rounded-lg bg-white/[0.06] text-zinc-200 text-xs"
-                    >
-                      {w.name} ×
-                    </span>
-                  ))}
-                </div>
-              </div>
-
-              <div>
-                <h4 className="text-xs font-bold uppercase tracking-wider text-rose-400 mb-2">
-                  Banned ({playersData.banned.length})
-                </h4>
-                <div className="flex flex-wrap gap-1.5">
-                  {playersData.banned.map((b: any) => (
-                    <span
-                      key={b.name}
-                      onClick={() => runPlayerCmd(`pardon ${b.name}`)}
-                      className="cursor-pointer px-2.5 py-1 rounded-lg bg-rose-500/15 text-rose-300 text-xs"
-                    >
-                      {b.name} (Pardon)
-                    </span>
-                  ))}
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
+      {tab === "subdomains" && id && (
+        <WorkspaceSubdomains targetType="mc" targetId={id} onChanged={loadServer} />
       )}
 
       {/* WORLD MANAGER (JTG Auto-Import + NBT Inspect + Regenerate) */}
